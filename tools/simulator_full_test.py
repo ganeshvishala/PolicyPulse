@@ -202,7 +202,7 @@ def section_algosec(quick):
         cl = A.client_from_settings(s, allow_http=True)
         return cl, s
 
-    prov = M.MockAlgoSecProvider(delay=2.0)
+    prov = M.MockAlgoSecProvider(conn=A, delay=2.0)
     ctx["prov"] = prov
 
     def connect():
@@ -247,7 +247,10 @@ def section_algosec(quick):
         a = out.get("audit")
         if not a:
             return ("PASS", "sync ran; no new changes to audit on this simulated day (audit skipped by design)")
-        return "PIR audit on synced changes: status %s, %d output(s)" % (a["status"], len(a["outputs"]))
+        need(a["outputs"], "no audit output: %s" % a)
+        why = " (expected: the simulated changes cite RFCs with no sheet in the sample RFC folder, so the " \
+              "completeness gate correctly refuses PASS)" if a["status"] == "INCOMPLETE" else ""
+        return "PIR audit on synced changes: status %s, %d output(s)%s" % (a["status"], len(a["outputs"]), why)
     step(Cn, "Online Run Audit (PIR on synced changes)", online_audit)
 
     def optimise():
@@ -273,12 +276,14 @@ def section_algosec(quick):
     step(Cn, "Global IP search (find-ip)", find_ip)
 
     def changes():
-        d = dt.date.today().isoformat()
-        out = A.extract_changes(cl, s, devs, d, d, per_day=True, source="algosec", progress=lambda m: None)
-        out2 = A.extract_changes(cl, s, devs, d, d, per_day=True, source="snapshots", progress=lambda m: None)
-        return "from AlgoSec: %d report(s), %d failed; from snapshots: %d report(s)%s" % (
-            len(out["files"]), len(out["errors"]), len(out2["files"]),
-            ("; note: " + out["hint"]) if out.get("hint") else "")
+        d1 = dt.date.today().isoformat()
+        d2 = (dt.date.today() + dt.timedelta(days=1)).isoformat()      # the simulated day-2 sync
+        out = A.extract_changes(cl, s, devs, d1, d2, per_day=True, source="algosec", progress=lambda m: None)
+        out2 = A.extract_changes(cl, s, devs, d2, d2, per_day=True, source="snapshots", progress=lambda m: None)
+        need(out["files"] and not out["errors"], "AlgoSec source: %d file(s), errors %s" % (len(out["files"]), out["errors"][:2]))
+        need(out2["files"] and not out2["errors"], "snapshot source: %d file(s), errors %s" % (len(out2["files"]), out2["errors"][:2]))
+        return "from AlgoSec change reports: %d file(s); from stored daily snapshots: %d file(s); 0 errors" % (
+            len(out["files"]), len(out2["files"]))
     step(Cn, "Change reports (AlgoSec + snapshots)", changes)
 
     def tighten():
@@ -324,7 +329,7 @@ def section_algosec(quick):
         scen = ["auth_failure", "partial", "malformed_json", "timeout", "empty"]
     for name in scen:
         def run_scenario(name=name):
-            p = M.MockAlgoSecProvider(scenario=name, delay=2.0)
+            p = M.MockAlgoSecProvider(conn=A, scenario=name, delay=2.0)
             d = os.path.join(WORK, "scen_" + name)
             shutil.copytree(s["data_dir"], d)
             c2, s2 = new_client(p, d, timeout=1)
@@ -353,7 +358,7 @@ def section_algosec(quick):
         step(Cn, "Scenario: %s" % name, run_scenario)
 
     def device_fault():
-        p = M.MockAlgoSecProvider(delay=1.0)
+        p = M.MockAlgoSecProvider(conn=A, delay=1.0)
         d = os.path.join(WORK, "fault")
         shutil.copytree(s["data_dir"], d)
         c2, s2 = new_client(p, d, timeout=2)
