@@ -3,7 +3,7 @@
 Read-only: it calls the existing engine functions with small synthetic inputs (SIMULATED data) and prints what the
 current code does. It changes no file and needs no network.
 
-    cd old-src
+    (from the repository root)
     python quality/phase1_repro.py
 
 Each line shows the defect id, what was expected under the new requirements, and what the current code returns.
@@ -14,7 +14,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import fwaudit_233 as F            # noqa: E402
+import policypulse as F            # noqa: E402
 import fwaudit_algosec as A        # noqa: E402
 import fwaudit_tightening as T     # noqa: E402
 

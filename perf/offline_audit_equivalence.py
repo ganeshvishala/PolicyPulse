@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 from equivalence import _load_baseline  # noqa: E402
 
+VER = re.compile(rb"v?(?:2\.[67]\.0-single|3\.[0-9]+\.[0-9]+)")   # the program version label differs by design
 TS = re.compile(rb"\d{4}-\d{2}-\d{2}[ T_]\d{2}[:.]?\d{2}([:.]?\d{2})?|\d{2}-[A-Z][a-z]{2}-\d{4} \d{2}:\d{2}(:\d{2})?")
 
 
@@ -25,12 +26,12 @@ def audit(C, inputs):
     files = {}
     for p in sorted(outs):
         with zipfile.ZipFile(p) as z:
-            files[os.path.basename(p)[:20]] = [(i.filename, TS.sub(b"<ts>", z.read(i))) for i in z.infolist()]
+            files[os.path.basename(p)[:20]] = [(i.filename, VER.sub(b"<ver>", TS.sub(b"<ts>", z.read(i)))) for i in z.infolist()]
     return verdicts, files
 
 
 def main():
-    import fwaudit_233 as NEW
+    import policypulse as NEW
     OLD = _load_baseline("fwaudit_233")
     inputs = tempfile.mkdtemp(prefix="pp_offline_inputs_")
     OLD._sample(inputs)

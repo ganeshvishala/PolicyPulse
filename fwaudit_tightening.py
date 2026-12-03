@@ -120,7 +120,7 @@ def core():
             return "\ndef run_audit(" in txt and "\ndef run_gui(" in txt
         except OSError:
             return False
-    cands = [p for p in glob.glob(os.path.join(here, "fwaudit*.py")) if _is_core(p)]
+    cands = [p for p in (glob.glob(os.path.join(here, "policypulse*.py")) + glob.glob(os.path.join(here, "fwaudit*.py"))) if _is_core(p)]
     if not cands:
         raise RuntimeError("fwaudit core (fwaudit*.py) not found next to %s" % __file__)
     cands.sort(key=os.path.getmtime, reverse=True)

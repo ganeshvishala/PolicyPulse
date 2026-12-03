@@ -14,7 +14,7 @@ All reproductions use synthetic (SIMULATED) inputs. Nothing here was tested agai
 |---|---|---|---|---|
 | D-01 | **High** | Policy Tuner | REPRODUCED | The decision engine and the "Firewall Changes Required" view give different answers for the same rule |
 | D-02 | **High** | Sync → PIR | REPRODUCED | A partial sync on a new day makes unchanged rules appear "edited" in the generated change report |
-| D-03 | **High** | Release / CI | VERIFIED IN CODE | CI tests and publishes the older top-level `fwaudit.py` (v2.6.0), not the `old-src` application (v2.7.0) |
+| D-03 | **High** | Release / CI | **RESOLVED in 3.1** | CI tested and published the older engine (v2.6 / 3.0), not the v2.7 application. 3.1 combines both, and CI now runs every suite |
 | D-04 | Medium (policy) | PIR | REPRODUCED | Multiple RFCs in a rule name: the union of their approvals gives PASS (NO), not manual review |
 | D-05 | Medium (policy) | PIR | REPRODUCED | A bare 9-digit number without an "RFC" prefix is used as the approving RFC |
 | D-06 | Medium (policy) | PIR / services | REPRODUCED | A port read from a service-object **name** (e.g. `SSH_1` → tcp/22) can produce a PASS (NO) verdict |

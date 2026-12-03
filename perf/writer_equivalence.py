@@ -48,7 +48,7 @@ def tricky(C, bk):
 
 
 def main():
-    import fwaudit_233 as NEW
+    import policypulse as NEW
     OLD = _load_baseline("fwaudit_233")
     ok = True
     a, b = book_xml(OLD, tricky), book_xml(NEW, tricky)

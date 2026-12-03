@@ -9,3 +9,16 @@ __pycache__/
 output/
 dist/
 policypulse_data/
+# PolicyPulse runtime state (desktop window, AlgoSec sync, reviews) - never committed
+/fwaudit_history.db
+/fwaudit_lockout.json
+/fwaudit_gui.json
+/fwaudit_searches.json
+/fwaudit_reviews*.json
+/fwaudit_manual_reviews*.json
+/fwaudit_review_trail*.jsonl
+/service_objects.json
+/algosec_data/
+/algosec_data_SIMULATED/
+/techsupport/
+selftest_out.txt

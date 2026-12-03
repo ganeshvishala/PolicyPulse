@@ -1074,7 +1074,7 @@ def run_selftest(core_mod=None):
     if core_mod is not None:
         set_core(core_mod)
     if _CORE["mod"] is None:
-        c = _sibling("fwaudit_233")
+        c = _sibling("policypulse") or _sibling("fwaudit_233")
         if c is None:
             print("core not found")
             return False

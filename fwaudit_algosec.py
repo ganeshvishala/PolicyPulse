@@ -1378,7 +1378,7 @@ def core():
     if _CORE["mod"] is not None:
         return _CORE["mod"]
     here = os.path.dirname(os.path.abspath(__file__))
-    cands = [p for p in glob.glob(os.path.join(here, "fwaudit*.py")) if _is_core_file(p)]
+    cands = [p for p in (glob.glob(os.path.join(here, "policypulse*.py")) + glob.glob(os.path.join(here, "fwaudit*.py"))) if _is_core_file(p)]
     if not cands:
         raise AlgoSecError("fwaudit core (fwaudit*.py with the audit engine) not found next to %s" % __file__)
     cands.sort(key=os.path.getmtime, reverse=True)

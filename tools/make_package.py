@@ -2,11 +2,13 @@
 
     python tools/make_package.py            -> dist/PolicyPulse-<version>-<commit>.zip
 
-The ZIP holds policypulse.py (the whole tool in one file), README, double-click start files for
+The ZIP holds policypulse.py (audit engine, desktop window, offline app and team server), the add-on modules
+fwaudit_*.py next to it (AlgoSec connector, Policy Tuner, manual review, health, ...), README, double-click start files for
 Windows and a VERSION.txt with the commit, date and SHA-256 of each file,
 so a tester always knows exactly which build they have.
 """
 import datetime
+import glob
 import hashlib
 import os
 import re
@@ -15,13 +17,15 @@ import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FILES = ["policypulse.py", "README.md"]
+ADDONS = ["algosec", "mock", "tightening", "intel", "analysis", "ops", "auto", "health", "review", "decom", "diag"]
+FILES = ["policypulse.py"] + ["fwaudit_%s.py" % m for m in ADDONS] + ["README.md"]
 EXTRA_DIRS = ["tests", "docs/screenshots"]
 
 START_FILES = {
     "1_PolicyPulse.bat": "@echo off\r\ncd /d \"%~dp0\"\r\npython policypulse.py\r\nif errorlevel 1 pause\r\n",
-    "2_Classic_window.bat": "@echo off\r\ncd /d \"%~dp0\"\r\npython policypulse.py classic\r\nif errorlevel 1 pause\r\n",
-    "3_Selftest.bat": "@echo off\r\ncd /d \"%~dp0\"\r\npython policypulse.py selftest\r\npython tests\\test_web.py\r\npause\r\n",
+    "2_Desktop_window.bat": "@echo off\r\ncd /d \"%~dp0\"\r\npython policypulse.py classic\r\nif errorlevel 1 pause\r\n",
+    "3_Selftest.bat": ("@echo off\r\ncd /d \"%~dp0\"\r\npython policypulse.py selftest\r\npython tests\\test_web.py\r\n"
+                       "for %%m in (" + " ".join(ADDONS) + ") do python fwaudit_%%m.py selftest\r\npause\r\n"),
     "4_Team_server.bat": (
         "@echo off\r\ncd /d \"%~dp0\"\r\n"
         "echo Starting the PolicyPulse team server on port 8765  (Ctrl+C to stop)\r\n"
@@ -68,7 +72,7 @@ def build(out_dir=None):
         "Built  : %s UTC" % datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M"),
         "Needs  : Python 3.8+ (Windows: python.org installer, tick 'Add to PATH')",
         "",
-        "Start  : 1_PolicyPulse.bat (offline app) | 2_Classic_window.bat | 3_Selftest.bat | 4_Team_server.bat",
+        "Start  : 1_PolicyPulse.bat (offline app) | 2_Desktop_window.bat | 3_Selftest.bat | 4_Team_server.bat",
         "",
         "SHA-256 of the files:",
     ]

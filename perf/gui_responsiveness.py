@@ -17,7 +17,7 @@ import time
 SRC, N = os.path.abspath(sys.argv[1]), int(sys.argv[2])
 work = tempfile.mkdtemp(prefix="pp_gui_SIMULATED_")
 for f in os.listdir(SRC):
-    if f.startswith("fwaudit_") and f.endswith(".py"):
+    if (f.startswith("fwaudit_") or f == "policypulse.py") and f.endswith(".py"):
         shutil.copy(os.path.join(SRC, f), work)
 os.environ["PP_SIM_MASSIVE_RULES"] = str(N)
 sys.path.insert(0, work)
@@ -34,7 +34,7 @@ for name in ("askyesno", "askokcancel"):
 OUT_XLSX = os.path.join(work, "SIMULATED_report.xlsx")
 filedialog.asksaveasfilename = lambda *a, **k: OUT_XLSX
 
-import fwaudit_233 as C   # noqa: E402
+import policypulse as C   # noqa: E402
 
 R = {"data": "SIMULATED", "rules": N, "build": SRC, "phases": {}, "boxes": boxes}
 
