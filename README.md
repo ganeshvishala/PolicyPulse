@@ -149,6 +149,27 @@ Possible next steps for the team server: scheduled daily runs from a share, emai
 * **QA sample**: a random share (5% by default) of the "implemented" rules for a human to re-check. The dashboard shows the measured accuracy.
 * **Evidence pack**: one ZIP with the reports, verdicts, explanations, run log, QA checks, overrides, audit trail and SHA-256 checksums.
 
+## ITSM module (BMC Helix / SMAX tickets)
+
+The `itsm/` folder holds a separate, standard-library-only tool that
+matches AlgoSec rules to their BMC (CRQ) and SMAX (RFC) tickets, downloads
+the ticket Excel sheets, works out whether each approval is permanent or
+temporary, and reports expired and soon-expiring temporary rules, rules
+without a ticket, and tickets without a rule. It also contains
+`smax_fetch.py`, a drop-in replacement for the old SMAX downloader used by
+the desktop window's "Fetch missing RFCs" button. Run it from that folder:
+
+```bash
+cd itsm
+```
+
+```bash
+python -m policypulse.report --algosec export.xlsx --tickets list.txt --fetch-missing --days 30
+```
+
+See [itsm/README.md](itsm/README.md) for configuration (every `VERIFY`
+field), security rules and tests.
+
 ## Tests
 
 ```bash

@@ -44,6 +44,9 @@ jobs:
             python fwaudit_$m.py selftest > selftest_out.txt || { cat selftest_out.txt; exit 1; }
             tail -n 1 selftest_out.txt
           done
+      - name: ITSM module tests (normalizer, expiry, connectors over mocked HTTP, report)
+        working-directory: itsm
+        run: python -m unittest discover -s tests -v
 
   package:
     name: Build ZIP package

@@ -1,0 +1,10 @@
+Device Name,Rule Name,Comment,Source,Destination,Service,Action,Hits,Last Hit
+FW-SIM-01,Allow_RFC253454567_1,SIMULATED,10.0.0.1,10.1.0.1,tcp/443,Allow,120,2026-11-30
+FW-SIM-01,Allow_RFC253454567_2,SIMULATED,10.0.0.2,10.1.0.1,tcp/443,Allow,0,
+FW-SIM-01,RFC253454568-DB,SIMULATED,10.0.0.5,10.2.0.9,tcp/1521,Allow,55,2026-12-01
+FW-SIM-02,Allow_CRQ000000008837_web,also see CRQ8838,10.3.0.0/24,10.4.0.10,tcp/443,Allow,9,2026-11-02
+FW-SIM-02,crq8838-2,SIMULATED,10.3.0.7,10.4.0.11,tcp/8443,Allow,1,2026-10-15
+FW-SIM-02,RFC253454569_RFC253454567,merged rule,10.5.0.1,10.6.0.1,udp/53,Allow,3000,2026-12-02
+FW-SIM-02,Cleanup_any,no reference,any,any,any,Drop,10,2026-12-02
+FW-SIM-03,Temp_rule,approved under RFC 253454569,10.7.0.1,10.8.0.1,tcp/22,Allow,4,2026-11-20
+FW-SIM-03,RFC2534545671_typo,10-digit RFC (typo),10.9.0.1,10.9.0.2,tcp/80,Allow,0,

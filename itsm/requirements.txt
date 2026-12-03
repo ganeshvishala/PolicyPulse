@@ -1,0 +1,4 @@
+# PolicyPulse ITSM module: Python standard library only (3.8+). Nothing to install.
+# Optional, only if your laptop has it: keyring (password from Windows Credential Manager).
+# Tests: run with the standard library (python -m unittest discover -s tests);
+# pytest also works if it is installed, but it is not required.

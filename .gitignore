@@ -22,3 +22,6 @@ policypulse_data/
 /algosec_data_SIMULATED/
 /techsupport/
 selftest_out.txt
+# ITSM module: local config with real portal URLs, simulated runs
+/itsm/my_config.yaml
+output_SIMULATED/
