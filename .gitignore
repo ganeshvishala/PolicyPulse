@@ -27,3 +27,4 @@ selftest_out.txt
 output_SIMULATED/
 /itsm/discovered_fields_*.txt
 /itsm/logs/
+/bank_test_results/
