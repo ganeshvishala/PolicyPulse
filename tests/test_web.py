@@ -17,8 +17,8 @@ import urllib.request
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import fwaudit as fa  # noqa: E402
-import fwaudit_web as web  # noqa: E402
+import policypulse as fa  # noqa: E402
+web = fa
 
 FAILS = []
 
@@ -183,6 +183,37 @@ def main():
             bad.call("POST", "/api/login", {"user": "x", "password": "y"})
         check("sign-in lockout after 5 failures", bad.call("POST", "/api/login", {"user": "ana", "password": "analyst-password"})[0] == 429)
         srv.shutdown()
+
+        # --- offline app mode: no users, one-time launch link, single-user approval ---
+        app = {"token": "launch-token-123", "user": "localtester"}
+        srv2, store2 = web.build_server("127.0.0.1", 0, os.path.join(tmp, "appdata"), app=app)
+        threading.Thread(target=srv2.serve_forever, daemon=True).start()
+        base2 = "http://127.0.0.1:%d" % srv2.server_address[1]
+        loc = Client(base2)
+        check("app mode: API locked without launch link", loc.call("GET", "/api/me")[0] == 401)
+        loc.call("GET", "/?launch=wrong")
+        check("app mode: wrong launch token refused", loc.call("GET", "/api/me")[0] == 401)
+        loc.call("GET", "/?launch=launch-token-123")
+        code, me = loc.call("GET", "/api/me")
+        check("app mode: launch link signs in locally", code == 200 and me["local"] and me["user"] == "localtester"
+              and me["require_approval"] is False)
+        code, run2 = loc.call("POST", "/api/runs", {"label": "offline"})
+        for f in sorted(os.listdir(samples)):
+            with open(os.path.join(samples, f), "rb") as fh:
+                loc.call("POST", "/api/runs/%s/upload?kind=%s&name=%s" % (run2["id"], "rfc" if f.startswith("RFC") else "algosec", f), raw=fh.read())
+        loc.call("POST", "/api/runs/%s/start" % run2["id"], {})
+        for _ in range(200):
+            time.sleep(0.1)
+            m2 = loc.call("GET", "/api/runs/" + run2["id"])[1]
+            if m2["status"] in ("done", "failed") and not m2.get("running"):
+                break
+        res3 = loc.call("GET", "/api/runs/%s/results" % run2["id"])[1]
+        tgt = [r for r in res3["rules"] if r["status"] == "YES"][0]
+        code, ov3 = loc.call("POST", "/api/overrides", {"run": run2["id"], "uid": tgt["uid"], "final_status": "NO",
+                                                        "reason": fa.OVERRIDE_REASONS[0], "comment": "offline single user check"})
+        check("app mode: override approved directly and marked single-user",
+              code == 200 and ov3["state"] == "approved" and "single-user" in ov3.get("mode", ""))
+        srv2.shutdown()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("WEB TEST %s (%d failed)" % ("PASSED" if not FAILS else "FAILED", len(FAILS)))
