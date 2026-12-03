@@ -81,6 +81,7 @@ def step(area, feature, fn):
 
 def sh(cmd, cwd=ROOT, timeout=1200, env=None, stdin=None):
     e = dict(os.environ)
+    e.pop("PP_SIM_MASSIVE_RULES", None)       # the harness's small size is for its own in-process scenarios only
     e.update(env or {})
     p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=e,
                        input=stdin, encoding="utf-8", errors="replace")
@@ -482,7 +483,7 @@ def section_itsm():
     def itsm_cmd(*args, expect=0, stdin=None):
         rc, out = sh([PY, "-m", "itsm"] + list(args) + ["--mock"], env=env, stdin=stdin, timeout=600)
         need(rc == expect, "exit %d (expected %d): %s" % (rc, expect, last(out, 3)))
-        need("@example.com" not in out, "unmasked e-mail on screen")
+        need(not re.search(r"[\w.+-]@[\w-]+\.", out), "unmasked e-mail on screen")
         return out
 
     for portal, ticket in (("smax", "RFC253454567"), ("bmc", "CRQ000000008837")):
