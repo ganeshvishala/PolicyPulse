@@ -6002,43 +6002,98 @@ def status_sty(v):
     return None
 
 
+_COLNAMES = {}
+
+
 def _colname(n):
-    s = ""
-    while n:
-        n, rem = divmod(n - 1, 26)
+    # performance: called for every cell written; the result for a column number never changes
+    s = _COLNAMES.get(n)
+    if s is not None:
+        return s
+    s, k = "", n
+    while k:
+        k, rem = divmod(k - 1, 26)
         s = chr(65 + rem) + s
+    if len(_COLNAMES) < 20000:
+        _COLNAMES[n] = s
     return s
+
+
+# Characters XML 1.0 cannot hold: control characters except TAB and LF (CR is dropped as before),
+# U+FFFE / U+FFFF and lone surrogates. One regex pass replaces the former per-character Python loop
+# (performance: identical result, ~60% of report-writing time on large reports).
+_XML_BAD_CHARS = re.compile("[\x00-\x08\x0b-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 def _safe(v):
     if isinstance(v, str):
-        v = "".join(
-            ch
-            for ch in v
-            if ch in "\n\t"
-            or (
-                ord(ch) >= 32
-                and ord(ch) not in (0xFFFE, 0xFFFF)
-                and not 0xD800 <= ord(ch) <= 0xDFFF
-            )
-        )
+        if _XML_BAD_CHARS.search(v):
+            v = _XML_BAD_CHARS.sub("", v)
         if len(v) > 32000:
             v = v[:31980] + " ...(truncated)"
     return v
 
 
+_NOCELL = object()   # "no cell in this column" inside a Sheet row (a cell holding None is a real, empty cell)
+
+
 class Sheet(object):
+    """Cells are kept per row as two lists indexed by column (values, styles) - performance / memory: a 40,000-rule
+    report has ~4 million cells, and one {(row, col): (value, style)} entry each needed ~1 GB. `cells` still gives
+    the old {(row, col): (value, style)} mapping (built on request) for code that reads it."""
+
     def __init__(self, name):
         self.name = name
-        self.cells, self.widths, self.heights, self.merges = (
-            {},
-            {},
-            {},
-            [],
-        )
+        self._rows, self._extra = {}, {}      # row -> [values, styles]; cells with column < 1 (kept as before)
+        self.widths, self.heights, self.merges = {}, {}, []
         self.freeze = self.filter = self.zoom = None
         self.fit, self.grid = False, True
         self.validations = []  # [(sqref, [allowed values])] -> in-cell dropdowns
+
+    def _set(self, r, c, v, style):
+        if c < 1:
+            self._extra[(r, c)] = (v, style)
+            self._rows.setdefault(r, [[], []])
+            return
+        row = self._rows.get(r)
+        if row is None:
+            row = self._rows[r] = [[], []]
+        vals, sts = row
+        i = c - 1
+        if i >= len(vals):
+            pad = i + 1 - len(vals)
+            vals.extend([_NOCELL] * pad)
+            sts.extend([None] * pad)
+        vals[i], sts[i] = v, style
+
+    def _get(self, r, c):
+        if c < 1:
+            return self._extra.get((r, c))
+        row = self._rows.get(r)
+        if row is None or c > len(row[0]) or row[0][c - 1] is _NOCELL:
+            return None
+        return row[0][c - 1], row[1][c - 1]
+
+    def row_cells(self, r):
+        """[(col, value, style)] of one row, columns ascending."""
+        row = self._rows.get(r)
+        if row is None:
+            return []
+        vals, sts = row
+        out = [(i + 1, v, sts[i]) for i, v in enumerate(vals) if v is not _NOCELL]
+        if self._extra:
+            ex = [(c, v, st) for (rr, c), (v, st) in self._extra.items() if rr == r]
+            if ex:
+                out = sorted(ex + out, key=lambda x: x[0])
+        return out
+
+    @property
+    def cells(self):
+        out = {}
+        for r in self._rows:
+            for c, v, st in self.row_cells(r):
+                out[(r, c)] = (v, st)
+        return out
 
     def put(self, r, c, v, style=NORM):
         style = style or NORM
@@ -6047,17 +6102,20 @@ class Sheet(object):
             and style[9] is None
         ):
             style = style[:9] + ("DD-MMM-YYYY",)
-        self.cells[(r, c)] = (_safe(v), style)
+        self._set(r, c, _safe(v), style)
 
     def raw(self, r, c, v):
-        self.cells[(r, c)] = (_safe(v), None)
+        self._set(r, c, _safe(v), None)
 
     def val(self, r, c):
-        return self.cells.get((r, c), (None, None))[0]
+        cell = self._get(r, c)
+        return cell[0] if cell is not None else None
 
     def restyle(self, r, c, style):
-        if style and (r, c) in self.cells:
-            self.cells[(r, c)] = (self.cells[(r, c)][0], style)
+        if style:
+            cell = self._get(r, c)
+            if cell is not None:
+                self._set(r, c, cell[0], style)
 
     def set_widths(self, ws_):
         for i, w in enumerate(ws_, 1):
@@ -6121,13 +6179,13 @@ class Book(object):
         )
 
     def _sheet_xml(self, ws, first):
-        rows = {}
-        for (r, c), (v, s) in ws.cells.items():
-            rows.setdefault(r, []).append((c, v, s))
-        for r in ws.heights:
-            rows.setdefault(r, [])
+        return "".join(self._sheet_parts(ws, first))
+
+    def _sheet_parts(self, ws, first):
+        rows = set(r for r in ws._rows if ws._rows[r][0] or any(k[0] == r for k in ws._extra))
+        rows.update(ws.heights)
         maxr = max(rows) if rows else 1
-        maxc = max([c for (r, c) in ws.cells] or [1])
+        maxc = max([len(v[0]) for v in ws._rows.values()] + [c for (_r, c) in ws._extra] or [1])
         o = [
             '<?xml version="1.0" encoding="UTF-8"'
             ' standalone="yes"?>\n<worksheet xmlns="%s">' % _NS[1:-1]
@@ -6172,25 +6230,33 @@ class Book(object):
                 )
             )
         o.append("<sheetData>")
+        # performance: rows are produced in batches instead of one string for the whole sheet; strings (most cells)
+        # take an inlined fast path. The bytes are the same as _cell() produces for every cell.
+        yield "".join(o)
+        o = []
+        sa_of = {}
+        xf, cell, esc, heights = self.xf, self._cell, _xesc, ws.heights
         for r in sorted(rows):
             ht = (
-                ' ht="%s" customHeight="1"' % ws.heights[r]
-                if r in ws.heights
+                ' ht="%s" customHeight="1"' % heights[r]
+                if r in heights
                 else ""
             )
-            o.append(
-                '<row r="%d"%s>%s</row>'
-                % (
-                    r,
-                    ht,
-                    "".join(
-                        self._cell(r, c, v, s)
-                        for c, v, s in sorted(
-                            rows[r], key=lambda x: x[0]
-                        )
-                    ),
-                )
-            )
+            parts = []
+            for c, v, st in ws.row_cells(r):
+                if type(v) is str:
+                    sa = sa_of.get(st)
+                    if sa is None:
+                        k = xf(st) if st else 0
+                        sa = sa_of[st] = ' s="%d"' % k if k else ""
+                    parts.append('<c r="%s%d"%s t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>'
+                                 % (_colname(c), r, sa, esc(v)))
+                else:
+                    parts.append(cell(r, c, v, st))
+            o.append('<row r="%d"%s>%s</row>' % (r, ht, "".join(parts)))
+            if len(o) >= 2000:
+                yield "".join(o)
+                o = []
         o.append("</sheetData>")
         if ws.filter:
             o.append('<autoFilter ref="%s"/>' % ws.filter)
@@ -6220,7 +6286,7 @@ class Book(object):
             % (' fitToWidth="1" fitToHeight="0"' if ws.fit else "")
         )
         o.append("</worksheet>")
-        return "".join(o)
+        yield "".join(o)
 
     def _styles_xml(self):
         fonts, fills, nfs, xfs = {}, {}, {}, []
@@ -6307,10 +6373,14 @@ class Book(object):
         )
 
     def save(self, path):
-        sheets_xml = [
-            self._sheet_xml(ws, i == 0)
-            for i, ws in enumerate(self.sheets)
-        ]
+        # performance / memory: every style is registered first, in exactly the order the sheet writer meets it
+        # (rows ascending, then columns), so styles.xml and the s="n" indexes are unchanged; each sheet is then
+        # streamed into the zip instead of holding the XML of all sheets in memory at once.
+        for ws in self.sheets:
+            for _r in sorted(ws._rows):
+                for _c, _v, _st in ws.row_cells(_r):
+                    if _st:
+                        self.xf(_st)
         styles = self._styles_xml()
         n = len(self.sheets)
         ct = (
@@ -6385,8 +6455,13 @@ class Book(object):
             z.writestr("xl/workbook.xml", wb)
             z.writestr("xl/_rels/workbook.xml.rels", wbrels)
             z.writestr("xl/styles.xml", styles)
-            for i, x in enumerate(sheets_xml):
-                z.writestr("xl/worksheets/sheet%d.xml" % (i + 1), x)
+            for i, ws in enumerate(self.sheets):
+                zi = zipfile.ZipInfo("xl/worksheets/sheet%d.xml" % (i + 1), date_time=datetime.datetime.now().timetuple()[:6])
+                zi.compress_type, zi.external_attr = z.compression, 0o600 << 16
+                zi._compresslevel = z.compresslevel      # same field writestr() sets (compress_level property on 3.13+)
+                with z.open(zi, "w") as dest:
+                    for part in self._sheet_parts(ws, i == 0):
+                        dest.write(part.encode("utf-8"))
 
 
 def header_row(ws, row, labels, fills=None, height=32):
@@ -15794,19 +15869,61 @@ def run_gui():
         return T_.ReviewStore(p_["reviews"]), T_.AuditTrail(p_["trail"])
 
     pg_q = queue.Queue()
-    pg_state = {"busy": None, "on_prog": None}
+    pg_state = {"busy": None, "on_prog": None, "cancel": threading.Event(), "committed": threading.Event(), "cancellable": False}
+    pg_cancel_btns = []        # Cancel buttons of the progress rows (enabled while a cancellable job runs)
 
-    def _pg_run(page_key, work, done, label, on_prog=None):
+    class _JobCancelled(BaseException):
+        """Raised inside a worker at its next progress step after Cancel. BaseException on purpose: the per-firewall
+        'except Exception' handlers must not swallow it and carry on with the next firewall."""
+
+    def _pg_cancel_state(on):
+        for b_ in pg_cancel_btns:
+            try:
+                b_.configure(state="normal" if on else "disabled")
+            except tk.TclError:
+                pass
+
+    def _pg_request_cancel():
+        if pg_state["busy"] and pg_state["cancellable"] and not pg_state["committed"].is_set():
+            pg_state["cancel"].set()
+            _pg_cancel_state(False)
+            if pg_state["on_prog"]:
+                pg_state["on_prog"](0, 0, "Cancelling – stops after the current step (an AlgoSec request in progress is finished first)…")
+
+    def _pg_run(page_key, work, done, label, on_prog=None, cancellable=False):
+        """Run work(prog) in a worker thread, done(result) back on the GUI thread. One job at a time.
+        prog(i, n, text) reports progress. cancellable=True only for jobs that write nothing before their last
+        progress step: after Cancel the worker stops at its next prog() call and done() is NOT called, so no partial
+        result is shown or saved as if it were complete."""
         if pg_state["busy"] or as_state.get("busy"):
             toast("Please wait", "Another AlgoSec task is still running.", "warn")
             return False
-        pg_state["busy"], pg_state["on_prog"] = page_key, on_prog
+        pg_state["busy"], pg_state["on_prog"], pg_state["cancellable"] = page_key, on_prog, bool(cancellable)
+        pg_state["cancel"] = cancel_ = threading.Event()
+        pg_state["committed"] = committed_ = threading.Event()
         set_busy(label)
+        _pg_cancel_state(bool(cancellable))
+
+        def prog_(i, n, t):
+            if cancel_.is_set() and not committed_.is_set():
+                raise _JobCancelled()
+            pg_q.put(("prog", (i, n, t)))
+
+        def commit_():
+            # the job is past its last cancel point (it starts writing its results): Cancel no longer applies
+            committed_.set()
+            pg_q.put(("nocancel", None))
+        prog_.commit = commit_
 
         def run_():
             try:
-                res_ = work(lambda i, n, t: pg_q.put(("prog", (i, n, t))))
+                res_ = work(prog_)
+                if cancel_.is_set() and not committed_.is_set():
+                    raise _JobCancelled()
                 pg_q.put(("done", (done, res_)))
+            except _JobCancelled:
+                logging.getLogger("fwaudit").info("%s cancelled by the user", label)
+                pg_q.put(("cancelled", (label, "")))
             except Exception as e_:
                 logging.getLogger("fwaudit").error("%s failed:\n%s", label, traceback.format_exc())
                 pg_q.put(("err", (label, str(e_))))
@@ -15821,12 +15938,22 @@ def run_gui():
                     if pg_state["on_prog"]:
                         pg_state["on_prog"](*pl_)
                     continue
+                if k_ == "nocancel":
+                    _pg_cancel_state(False)
+                    continue
                 busy_page = pg_state["busy"]
                 pg_state["busy"] = None
                 set_busy(None)
+                _pg_cancel_state(False)
                 if k_ == "done":
                     fn_, res_ = pl_
                     fn_(res_)
+                elif k_ == "cancelled":
+                    if pg_state["on_prog"]:
+                        pg_state["on_prog"](0, 0, "Cancelled – nothing was changed; the previous results are still shown")
+                    record_system_event(_ov_user() or "Operator", get_user_role(_ov_user() or ""), "Feature",
+                                        (busy_page or "ALGOSEC").upper(), "CANCELLED", "%s cancelled by the user" % pl_[0])
+                    toast("Cancelled", "%s was stopped. No partial result was saved." % pl_[0].rstrip("…"), "warn")
                 else:
                     lab_, msg_ = pl_
                     msg_ = _ui_error_text(msg_)          # sanitize BEFORE it is persisted or shown
@@ -15962,8 +16089,13 @@ def run_gui():
     def _progress_row(parent):
         fr_ = tk.Frame(parent, bg=UI["card"])
         fr_.pack(fill="x", pady=(6, 0))
-        pb_ = ttk.Progressbar(fr_, mode="determinate", maximum=100)
-        pb_.pack(fill="x")
+        bar_ = tk.Frame(fr_, bg=UI["card"])
+        bar_.pack(fill="x")
+        cb_ = ttk.Button(bar_, text="Cancel", width=7, state="disabled", command=lambda: _pg_request_cancel())
+        cb_.pack(side="right", padx=(6, 0))
+        pg_cancel_btns.append(cb_)
+        pb_ = ttk.Progressbar(bar_, mode="determinate", maximum=100)
+        pb_.pack(side="left", fill="x", expand=True)
         v_ = tk.StringVar(value="")
         tk.Label(fr_, textvariable=v_, bg=UI["card"], fg=UI["muted"], font=("Segoe UI", 8), anchor="w").pack(fill="x")
 
@@ -16566,9 +16698,24 @@ def run_gui():
     _init_sash(rt_vpw, 0.45)
     _init_sash(ao_vpw, 0.62)
     v_rt_view.trace_add("write", _rt_render)
-    v_rt_q.trace_add("write", _rt_render)
+    # performance: the search / filter boxes re-filter every result row; with 40,000 rules one pass per keystroke
+    # made typing lag. The table is re-filtered once typing pauses (250 ms) - same rows, same order.
+    rt_render_after = {"id": None}
+
+    def _rt_render_soon(*_):
+        if rt_render_after["id"] is not None:
+            try:
+                root.after_cancel(rt_render_after["id"])
+            except tk.TclError:
+                pass
+
+        def go_():
+            rt_render_after["id"] = None
+            _rt_render()
+        rt_render_after["id"] = root.after(250, go_)
+    v_rt_q.trace_add("write", _rt_render_soon)
     for v_ in rtf.values():
-        v_.trace_add("write", _rt_render)
+        v_.trace_add("write", _rt_render_soon)
 
     def _rt_settings():
         s_ = _as_settings()
@@ -16592,26 +16739,36 @@ def run_gui():
         T_ = _tight_module()
         m_ = _as_module() if cl_ is not None else None
         s_ = _rt_settings()
+        # read on the GUI thread (Tk variables / settings), used by the worker for the run record
+        user_ = _ov_user()
+        rv_paths_ = _rv_paths()
+        snap_dir_ = os.path.join(_as_data_root(), "tightening", "runs")
+
+        def an_prog(prog, i_, n_fw, fw_):
+            # stage + firewall + rule count while a large rulebase is analysed; also the Cancel checkpoint
+            return lambda k_, n_: prog(i_, n_fw, "Analysing %s: %d of %d rules" % (fw_, k_, n_))
 
         def work(prog):
             raw_, res_, sms_ = collections.OrderedDict(), [], []
-            rt_state["failed"] = []
+            failed_ = []
             if cl_ is not None:
                 for i_, d_ in enumerate(devs_):
                     prog(i_, len(devs_), "Rules & usage for %s" % d_["display"])
                     try:
-                        data_ = m_.fetch_tightening_data(cl_, s_, d_, progress=_as_log)
+                        data_ = m_.fetch_tightening_data(cl_, s_, d_, progress=_as_log, stage=lambda t_, i_=i_, d_=d_: prog(
+                            i_, len(devs_), "%s: reading %s" % (d_["display"], t_)))
                     except Exception as e_:    # one firewall never stops the others; no recommendation without its rules
-                        rt_state["failed"].append((d_["display"], str(e_)[:300]))
+                        failed_.append((d_["display"], str(e_)[:300]))
                         _as_log("Policy Tuner: %s NOT analysed – rules not retrieved (INSUFFICIENT DATA): %s" % (d_["display"], str(e_)[:300]))
-                        if len(rt_state["failed"]) == len(devs_):
+                        if len(failed_) == len(devs_):
                             # nothing could be analysed: a clear error, as before (one firewall: its own message)
                             if len(devs_) == 1:
                                 raise
                             raise AuditError("No firewall could be analysed (rules not retrieved):\n" + "\n".join(
-                                "• %s: %s" % (n_, e2_) for n_, e2_ in rt_state["failed"]))
+                                "• %s: %s" % (n_, e2_) for n_, e2_ in failed_))
                         continue
-                    r_, sm_ = T_.analyze_tightening(data_, s_, imported=imp_)
+                    prog(i_, len(devs_), "Analysing %s: %d rules" % (d_["display"], len(data_.get("rules") or [])))
+                    r_, sm_ = T_.analyze_tightening(data_, s_, imported=imp_, progress=an_prog(prog, i_, len(devs_), d_["display"]))
                     raw_[d_["display"]] = data_
                     res_.extend(r_)
                     sms_.append(sm_)
@@ -16619,30 +16776,35 @@ def run_gui():
                 offl_ = T_.data_from_import(imp_)
                 for i_, (fw_, data_) in enumerate(offl_.items()):
                     prog(i_, len(offl_), "Imported usage for %s" % fw_)
-                    r_, sm_ = T_.analyze_tightening(data_, s_, imported=imp_)
+                    r_, sm_ = T_.analyze_tightening(data_, s_, imported=imp_, progress=an_prog(prog, i_, len(offl_), fw_))
                     raw_[fw_] = data_
                     res_.extend(r_)
                     sms_.append(sm_)
-            prog(1, 1, "Done")
-            return raw_, res_, sms_
+            # last cancel checkpoint: from here on the run is recorded completely (snapshot + audit trail) or not at all
+            prog(1, 1, "Saving the run record (%d rules)…" % len(res_))
+            prog.commit()
+            # performance: these file writes took ~10 s for a 40,000-rule run on the GUI thread (frozen window);
+            # same files and same order of audit records as before
+            store_, trail_ = T_.ReviewStore(rv_paths_["reviews"]), T_.AuditTrail(rv_paths_["trail"])   # as _rv_store()
+            store_.apply(res_)
+            snap_ = T_.save_run_snapshot(snap_dir_, "tightening", raw_, res_, user_)
+            ev_ = [("analysis_run", sm_["firewall"], "", {
+                "kind": "rule_tightening", "rules": sm_["rules"], "by_kind": sm_["by_kind"], "snapshot": snap_,
+                "window_ok": sm_["window_objects"]["ok"], "window_problems": sm_["window_objects"]["problems"],
+                "settings": {"min_log_days": s_.get("min_log_days"), "max_analysis_age_hours": T_.freshness_threshold_hours(s_)},
+                "coverage": sm_.get("coverage")}) for sm_ in sms_]
+            ev_ += [("proposal", r_["firewall"], r_["rule_id"], {
+                "kind": r_["kind"], "removed": r_["removed"], "narrowed": r_["narrowed"], "fingerprint": r_["fingerprint"]})
+                for r_ in res_ if r_["kind"] in (T_.KIND_TIGHTEN, T_.KIND_ZERO_RULE)]
+            trail_.add_many(ev_, user_)
+            pg_q.put(("prog", (1, 1, "Done")))
+            return raw_, res_, sms_, failed_
 
         def done(res_):
-            raw_, rs_, sms_ = res_
-            store_, trail_ = _rv_store()
-            store_.apply(rs_)
+            raw_, rs_, sms_, failed_ = res_
+            rt_state["failed"] = failed_
             rt_state.update(raw=raw_, results=rs_, summaries=sms_, provenance=_prov_label(
                 ([_mode_provenance()] if cl_ is not None else []) + ([PROV_IMPORTED] if imp_ else [])))
-            snap_ = T_.save_run_snapshot(os.path.join(_as_data_root(), "tightening", "runs"), "tightening", raw_, rs_, _ov_user())
-            for sm_ in sms_:
-                trail_.add("analysis_run", _ov_user(), sm_["firewall"], "", {
-                    "kind": "rule_tightening", "rules": sm_["rules"], "by_kind": sm_["by_kind"], "snapshot": snap_,
-                    "window_ok": sm_["window_objects"]["ok"], "window_problems": sm_["window_objects"]["problems"],
-                    "settings": {"min_log_days": s_.get("min_log_days"), "max_analysis_age_hours": T_.freshness_threshold_hours(s_)},
-                    "coverage": sm_.get("coverage")})
-            for r_ in rs_:
-                if r_["kind"] in (T_.KIND_TIGHTEN, T_.KIND_ZERO_RULE):
-                    trail_.add("proposal", _ov_user(), r_["firewall"], r_["rule_id"], {
-                        "kind": r_["kind"], "removed": r_["removed"], "narrowed": r_["narrowed"], "fingerprint": r_["fingerprint"]})
             v_rt_view.set("Tightening proposals" if any(r_["kind"] == T_.KIND_TIGHTEN for r_ in rs_) else "All rules")
             _rt_render()
             rt_exp_c.configure(state="normal")
@@ -16666,7 +16828,7 @@ def run_gui():
                                                                 "%g" % T_.freshness_threshold_hours(s_))) if n_st else "",
                 ("\nNOT analysed (rules not retrieved – no recommendation made): %s." % ", ".join(n_ for n_, _e in fl_[:6])) if fl_ else ""),
                 "warn" if (bad_w or n_st or fl_) else "ok", ms=12000 if (n_st or fl_) else 9000)
-        _pg_run("tight", work, done, "Analyzing rules…", rt_prog)
+        _pg_run("tight", work, done, "Analyzing rules…", rt_prog, cancellable=True)
 
     def _rt_import():
         p_ = filedialog.askopenfilename(filetypes=[("CSV", "*.csv"), ("All files", "*.*")])
@@ -16697,9 +16859,21 @@ def run_gui():
             return
         T_ = _tight_module()
         store_, trail_ = _rv_store()
-        with _provenance(label_ if label_ != _mode_provenance() else None):
-            T_.write_tightening_custom(rt_state["results"], rt_state["summaries"], p_, _ov_user(), trail_)
-        toast("PolicyPulse report saved", os.path.basename(p_), "ok", action=("Open report", lambda: _open_path(p_)))
+        lab_ = label_ if label_ != _mode_provenance() else None
+        rs_, sms_, user_ = rt_state["results"], rt_state["summaries"], _ov_user()
+
+        # performance: a 40,000-rule report took ~36 s on the GUI thread (frozen window). It is now written in the
+        # worker from the results already computed (no re-analysis); provenance is per thread (see _provenance).
+        def work(prog):
+            prog(0, 1, "Writing the PolicyPulse report (%d rules)…" % len(rs_))
+            with _provenance(lab_):
+                T_.write_tightening_custom(rs_, sms_, p_, user_, trail_)
+            return p_
+
+        def done(path_):
+            rt_prog(1, 1, "Report saved: %s" % os.path.basename(path_))
+            toast("PolicyPulse report saved", os.path.basename(path_), "ok", action=("Open report", lambda: _open_path(path_)))
+        _pg_run("tight", work, done, "Writing PolicyPulse report…", rt_prog)
 
     def _rt_export_std():
         cl_ = as_state.get("client")

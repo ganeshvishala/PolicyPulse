@@ -27,6 +27,7 @@ Data basis for per-object usage
 """
 import collections
 import csv
+import functools
 import datetime
 import glob
 import hashlib
@@ -237,18 +238,32 @@ def window_status(meta, unused_meta, settings, now=None, source="AlgoSec", devic
 
 
 # ------------------------------------------------------- rule tightening
-def _disp(name, objects):
+def _disp(name, objects, cache=None):
+    if cache is not None:
+        v = cache.get(name)
+        if v is None:
+            v = cache[name] = _disp(name, objects)
+        return v
     ips = (objects or {}).get(name)
     if ips and [name] != ips:
         return "%s (%s)" % (name, ", ".join(ips[:8]) + (" +%d" % (len(ips) - 8) if len(ips) > 8 else ""))
     return name
 
 
+_WS_RE = re.compile(r"\s+")
+
+
+@functools.lru_cache(maxsize=262144)
+def _norm_key_s(x):
+    return _WS_RE.sub("", x).lower()
+
+
 def _norm_key(x):
-    return re.sub(r"\s+", "", str(x)).lower()
+    # performance (Stage 1): the same object names recur across thousands of rules -> cached; same result as before
+    return _norm_key_s(x if type(x) is str else str(x))
 
 
-def _object_states(field, names, tbs, objects):
+def _object_states(field, names, tbs, objects, disp_cache=None):
     """Per-object usage from AlgoSec trafficBreakdown entries of one field."""
     by = {}
     for tb in tbs:
@@ -271,7 +286,7 @@ def _object_states(field, names, tbs, objects):
             state, action = "Used", "Retain"
         else:
             state, action = "No usage data", "Retain (no data)"
-        rows.append({"field": field, "name": n, "display": _disp(n, objects), "hits": hits if ent else None,
+        rows.append({"field": field, "name": n, "display": _disp(n, objects, disp_cache), "hits": hits if ent else None,
                      "last": last, "state": state, "action": action, "is_any": is_any,
                      "used": [str(u.get("name")) for u in usage], "unused": unused})
     return rows
@@ -449,9 +464,14 @@ def _fingerprint(fw, rid, kind, removed, narrowed):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
 
 
-def analyze_tightening(data, settings=None, now=None, imported=None):
+PROGRESS_EVERY = 2000   # rules between progress callbacks (large firewalls: 22,000-40,000+ rules)
+
+
+def analyze_tightening(data, settings=None, now=None, imported=None, progress=None):
     """data = fwaudit_algosec.fetch_tightening_data(...) for ONE firewall.
-    imported = {rule_id: {"log_days": n, "calculated": "YYYY-MM-DD", "objects": [(field, name, hits, last)]}}"""
+    imported = {rule_id: {"log_days": n, "calculated": "YYYY-MM-DD", "objects": [(field, name, hits, last)]}}
+    progress(done, total): optional, called every PROGRESS_EVERY rules and at the end; it may raise to stop the
+    analysis (GUI cancel) - nothing is returned then, so a partial result can never be mistaken for a complete one."""
     s = _s(settings)
     now = now or datetime.datetime.now()
     dev = data.get("device") or {}
@@ -470,7 +490,12 @@ def analyze_tightening(data, settings=None, now=None, imported=None):
     win_rule = window_status({}, data.get("unused_meta"), s, now, "AlgoSec unused-rules analysis", device=dev)
     perm_err = (data.get("errors") or {}).get("Per-object usage (permissive analysis)")
     results = []
-    for r in data.get("rules") or []:
+    all_rules = data.get("rules") or []
+    n_rules = len(all_rules)
+    dcache = {}          # performance (Stage 1): object display text computed once per firewall, not per rule and field
+    for k_rule, r in enumerate(all_rules):
+        if progress is not None and k_rule and k_rule % PROGRESS_EVERY == 0:
+            progress(k_rule, n_rules)
         rid = str(r.get("id", ""))
         orig = {"Source": list(r.get("source") or []), "Destination": list(r.get("destination") or []),
                 "Service": list(r.get("service") or [])}
@@ -488,9 +513,9 @@ def analyze_tightening(data, settings=None, now=None, imported=None):
         res = {"firewall": fw, "tree": dev.get("tree", ""), "rule_id": rid, "rule_num": r.get("num", ""),
                "rule_name": r.get("name", ""), "action": r.get("action", ""), "enabled": r.get("enable", ""),
                "from_zone": r.get("from_zone", ""), "to_zone": r.get("to_zone", ""),
-               "original": dict((f, [_disp(n, objects) for n in orig[f]]) for f in FIELDS),
+               "original": dict((f, [_disp(n, objects, dcache) for n in orig[f]]) for f in FIELDS),
                "original_names": orig, "hits": rule_hits, "last_hit": last_hit, "objects": [],
-               "proposed": dict((f, [_disp(n, objects) for n in orig[f]]) for f in FIELDS),
+               "proposed": dict((f, [_disp(n, objects, dcache) for n in orig[f]]) for f in FIELDS),
                "removed": dict((f, []) for f in FIELDS), "narrowed": dict((f, []) for f in FIELDS),
                "mixed": dict((f, False) for f in FIELDS), "kind": "", "recommendation": "", "reason": "",
                "data_basis": "", "window": None}
@@ -527,7 +552,7 @@ def analyze_tightening(data, settings=None, now=None, imported=None):
                 res["data_basis"] = "Per-object usage (AlgoSec permissive-rules analysis)"
             res["window"] = win
             for f in FIELDS:
-                res["objects"].extend(_object_states(f, orig[f], tb_by.get(f, []), objects))
+                res["objects"].extend(_object_states(f, orig[f], tb_by.get(f, []), objects, dcache))
             if not win["ok"]:
                 res["kind"] = KIND_INSUFF
                 res["recommendation"] = "No change - usage evidence not reliable"
@@ -636,12 +661,14 @@ def analyze_tightening(data, settings=None, now=None, imported=None):
         results.append(res)
     # --- analysis coverage, from the analysis actually returned for THIS firewall (never assumed)
     rids = [r_["rule_id"] for r_ in results]
+    rid_set = set(rids)
     in_an = [x for x in rids if x in perm_by] if perm is not None else []
     cov = {"total_rules": len(results), "per_object_returned": perm is not None,
            "in_analysis": len(in_an) if perm is not None else None,
            "with_per_object_evidence": sum(1 for r_ in results if any(o["hits"] is not None for o in r_["objects"])),
            "outside_scope": (len(results) - len(in_an)) if perm is not None else None,
-           "analysis_items_without_rule": len([k for k in perm_by if k not in set(rids)]),
+           # performance (Stage 1): the rule-id set is built once (was rebuilt for every analysis item: quadratic)
+           "analysis_items_without_rule": len([k for k in perm_by if k not in rid_set]),
            "stale": sum(1 for r_ in results if r_.get("opt_status") == OPT_STALE),
            "insufficient": sum(1 for r_ in results if r_.get("opt_status") == OPT_INSUFF),
            "freshness": win_obj.get("freshness") if perm is not None else win_rule.get("freshness"),
@@ -663,6 +690,8 @@ def analyze_tightening(data, settings=None, now=None, imported=None):
                "remove_dst": sum(len(r["removed"]["Destination"]) for r in results),
                "remove_svc": sum(len(r["removed"]["Service"]) for r in results),
                "errors": dict(data.get("errors") or {}), "fetched_at": data.get("fetched_at", "")}
+    if progress is not None:
+        progress(n_rules, n_rules)
     return results, summary
 
 
@@ -840,6 +869,18 @@ class AuditTrail(object):
         with open(self.path, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, sort_keys=True) + "\n")
 
+    def add_many(self, events, by):
+        """Several records in one append (performance: a 40,000-rule run writes thousands of proposal records;
+        one open per record took ~0.75 s). events = [(event, firewall, rule_id, details)]. Same line format as add()."""
+        if not self.path or not events:
+            return
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        lines = [json.dumps({"at": at, "event": ev, "by": by or "", "firewall": fw or "", "rule_id": rid or "", "details": det or {}},
+                            sort_keys=True) + "\n" for ev, fw, rid, det in events]
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write("".join(lines))
+
     def read(self, firewalls=None):
         out = []
         if not self.path or not os.path.isfile(self.path):
@@ -861,9 +902,32 @@ def save_run_snapshot(folder, kind, raw_by_fw, results, by):
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     p = os.path.join(folder, "%s_run_%s.json" % (kind, stamp))
     with open(p, "w", encoding="utf-8") as f:
-        json.dump({"module": MODULE_VERSION, "kind": kind, "at": stamp, "by": by, "input": raw_by_fw,
-                   "results": results}, f, default=str)
+        _stream_json(f, {"module": MODULE_VERSION, "kind": kind, "at": stamp, "by": by, "input": raw_by_fw,
+                         "results": results}, 4)
     return p
+
+
+def _stream_json(f, obj, depth):
+    """Same bytes as json.dump(obj, f, default=str), but encoded by the C encoder (json.dumps) piece by piece.
+    json.dump to a file uses the pure-Python encoder and one write() per token (~10 s for a 40,000-rule run), and
+    one json.dumps of everything would hold the whole document in memory. Dicts are walked down to `depth` levels;
+    a list there is written item by item (each item encoded whole, written in batches); anything else whole."""
+    if depth > 0 and isinstance(obj, dict) and obj and all(type(k) is str for k in obj):
+        f.write("{")
+        first = True
+        for k, v in obj.items():
+            f.write(("" if first else ", ") + json.dumps(k) + ": ")
+            first = False
+            _stream_json(f, v, depth - 1)
+        f.write("}")
+    elif depth > 0 and isinstance(obj, list) and obj:
+        f.write("[")
+        dumps = json.dumps
+        for i in range(0, len(obj), 500):
+            f.write(("" if i == 0 else ", ") + ", ".join(dumps(v, default=str) for v in obj[i:i + 500]))
+        f.write("]")
+    else:
+        f.write(json.dumps(obj, default=str))
 
 
 # --------------------------------------------------- usage import template
