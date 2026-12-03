@@ -1,14 +1,22 @@
-"""fwaudit.py - offline firewall change audit, one file.
+"""policypulse.py - PolicyPulse firewall change audit, ONE file.
 
-Python 3.8+ standard library only. No internet, no AI, no extra
-packages. Input files are opened read-only and never changed.
-Results are written to NEW files in the output folder.
+Python 3.8+ standard library only. No extra packages, no internet, no AI.
+Input files are opened read-only and never changed; results are written
+to NEW files.
 
-  python fwaudit.py           open the window
-  python fwaudit.py selftest  built-in check, must say PASSED
-  python fwaudit.py run --algosec DIR --rfc DIR --out DIR
-                        [--smax FILE] [--date DD-MM-YYYY]
-                        [--operator USER] [--config FILE]
+  python policypulse.py              open PolicyPulse (offline app window)
+  python policypulse.py selftest     built-in check, must say PASSED
+  python policypulse.py run --algosec DIR --rfc DIR --out DIR
+                        [--smax FILE] [--date DD-MM-YYYY] [--operator USER]
+                        [--config FILE] [--overrides FILE] [--json FILE]
+  python policypulse.py classic      the older desktop window (Tkinter)
+  python policypulse.py web --host 0.0.0.0 --cert c.pem --key k.pem
+                                     team server on the intranet (HTTPS)
+  python policypulse.py adduser NAME --role reviewer   (team server users)
+
+The audit engine never opens a network connection. Only the app/web
+server section at the end of this file listens on a port: 127.0.0.1
+(this PC only) for the offline app, or the address you give for "web".
 
 Add the file-name part of each firewall to CONFIG["tabs"] below.
 """
@@ -20,21 +28,37 @@ import csv
 import datetime
 import glob
 import hashlib
+import getpass
 import hmac
+import io
 import ipaddress
 import json
 import logging
 import os
 import posixpath
+import random
 import re
+import secrets
+import shutil
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import traceback
 import zipfile
 import xml.etree.ElementTree as ET
-from xml.sax.saxutils import escape as _xesc
 
-VERSION = "2.6.0-single"
+
+def _xesc(data, entities=None):
+    """XML-escape &, <, > (and any extra entities). Same as
+    xml.sax.saxutils.escape, which is not used because it loads urllib."""
+    data = data.replace("&", "&amp;").replace(">", "&gt;").replace("<", "&lt;")
+    for k, v in (entities or {}).items():
+        data = data.replace(k, v)
+    return data
+
+VERSION = "3.0.0"
 
 DXC_LOGO_B64 = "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"
 DXC_LOGIN_LOGO_B64 = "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"
@@ -7323,17 +7347,22 @@ def run_selftest():
         check("IPv6 tokens found", ipv6_tokens("10.1.1.1 2001:db8::/32 aa:bb:cc:dd:ee:ff") == ["2001:db8::/32"])
         check("expiry warning days configurable", expiry_status("2026-11-30", datetime.date(2026, 11, 1), warn_days=60).startswith("EXPIRING") and expiry_status("2026-11-30", datetime.date(2026, 11, 1), warn_days=10) == "ACTIVE")
         if getattr(sys, "frozen", False):
-            check("no network modules imported", True)
+            check("audit engine imports no network module", True)
         else:
             with open(
                 os.path.abspath(__file__), "r", encoding="utf-8", errors="replace"
             ) as f:
                 src = f.read()
-            pat = r"^\s*(?:import|from)\s+(%s)\b" % "|".join(
-                NETWORK_MODULES
+            cut = src.find("\n" + SERVER_MARKER)
+            pat = r"^\s*(?:import|from)\s+(%s)\b" % "|".join(NETWORK_MODULES)
+            check(
+                "audit engine imports no network module",
+                cut > 0 and not re.search(pat, src[:cut], re.M)
+                and not re.search(r"^(?:import|from)\s+(%s)\b" % "|".join(NETWORK_MODULES), src, re.M),
             )
             check(
-                "no network modules imported", not re.search(pat, src, re.M)
+                "no network module loaded by an audit run",
+                not any(m in sys.modules for m in ("socket", "ssl", "http.server", "urllib.request")),
             )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -7352,7 +7381,7 @@ def run_gui():
     except ImportError:
         print(
             "Tkinter is not available in this Python. Use the command"
-            " line instead:\n python fwaudit.py run --algosec <folder>"
+            " line instead:\n python policypulse.py run --algosec <folder>"
             " --rfc <folder> --out <folder>"
         )
         return 2
@@ -7892,7 +7921,7 @@ def run_gui():
         if not os.path.isfile(sp):
             messagebox.showerror(
                 "smax_fetch.py Not Found",
-                "Place smax_fetch.py in the same folder as fwaudit.py:\n%s" % tool_dir(),
+                "Place smax_fetch.py in the same folder as policypulse.py:\n%s" % tool_dir(),
             )
             return
 
@@ -9576,12 +9605,16 @@ def run_gui():
 
 
 # === command line ===
-def main(argv=None):
+def engine_main(argv=None):
     p = argparse.ArgumentParser(
-        prog="fwaudit.py",
+        prog="policypulse.py",
         description=(
-            "Offline firewall change audit: AlgoSec reports vs RFC "
-            "port sheets. No network, no AI."
+            "PolicyPulse firewall change audit: AlgoSec reports vs RFC "
+            "port sheets. No AI, no internet."
+        ),
+        epilog=(
+            "More commands: app (default: offline app window on this PC), "
+            "web (team server, see 'policypulse.py web -h'), adduser, users."
         ),
     )
     p.add_argument(
@@ -9663,11 +9696,14 @@ def main(argv=None):
     mc.add_argument("--in", dest="in_dir", required=True, metavar="FOLDER", help="folder of Daily_Consolidated_*.xlsx files")
     mc.add_argument("--out", default="master_output", metavar="FOLDER", help="output folder")
     mc.add_argument("--format", default="both", choices=("both", "multitab", "flat"), help="export format")
-    sub.add_parser("gui", help="open the window (default)")
+    sub.add_parser("classic", help="open the older desktop window (Tkinter)")
     sub.add_parser(
         "selftest",
         help="run a built-in check with generated sample files",
     )
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["gui"]:
+        argv[0] = "classic"
     args = p.parse_args(argv)
     cmd = args.cmd or "gui"
     for stream in (sys.stdout, sys.stderr):
@@ -9732,7 +9768,7 @@ def main(argv=None):
             for o in outs:
                 print("Written: %s" % o)
             return 0
-        if cmd == "gui":
+        if cmd in ("gui", "classic"):
             return run_gui()
         if cmd == "selftest":
             setup_logging(console=False)
@@ -9762,6 +9798,2242 @@ def main(argv=None):
         )
         traceback.print_exc()
         return 1
+
+
+# ======================================================================
+# === WEB / APP USER INTERFACE (HTML, CSS, JavaScript) ===
+# ======================================================================
+WEB_INDEX_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PolicyPulse</title>
+<meta name="color-scheme" content="light dark">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="app"><div class="boot">Loading PolicyPulse...</div></div>
+<script src="/app.js"></script>
+</body>
+</html>
+"""
+
+WEB_APP_CSS = r"""
+:root{
+  --bg:#f5f6f9; --surface:#ffffff; --surface-2:#f8f9fc; --hover:#f1f3f9;
+  --line:#e6e8ef; --line-2:#d5d9e4;
+  --ink:#0e1525; --ink-2:#47526a; --ink-3:#7a8499;
+  --accent:#4f46e5; --accent-2:#4338ca; --accent-soft:#eef0ff; --accent-ink:#ffffff;
+  --side:#0c1222; --side-2:#161e33; --side-ink:#a3adc2; --side-ink-2:#ffffff;
+  --red:#d92d20; --red-soft:#fdeceb; --amber:#b25e09; --amber-soft:#fff4e0;
+  --green:#12804a; --green-soft:#e5f6ec; --grey:#5d6779; --grey-soft:#eef0f4;
+  --c-yes:#e5484d; --c-rev:#f5a524; --c-no:#30a46c; --c-na:#a0a8b8;
+  --shadow-sm:0 1px 2px rgba(16,24,40,.05);
+  --shadow:0 1px 3px rgba(16,24,40,.06),0 8px 24px -8px rgba(16,24,40,.08);
+  --shadow-lg:0 24px 64px -12px rgba(16,24,40,.28);
+  --r:12px; --r-sm:8px;
+  --pad:20px; --row:10px;
+  --font:"Inter","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;
+  --mono:"JetBrains Mono","Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
+}
+:root[data-theme="dark"]{
+  --bg:#0a0f1c; --surface:#111827; --surface-2:#0e1524; --hover:#182136;
+  --line:#1e293b; --line-2:#2a3850;
+  --ink:#e7ecf5; --ink-2:#a7b2c7; --ink-3:#77839a;
+  --accent:#818cf8; --accent-2:#a5b4fc; --accent-soft:#1c2248; --accent-ink:#0a0f1c;
+  --side:#070b15; --side-2:#121a2e;
+  --red:#ff6b6b; --red-soft:#3a1517; --amber:#ffb84d; --amber-soft:#36270c;
+  --green:#4ade80; --green-soft:#0f2b1c; --grey:#9aa4b6; --grey-soft:#1a2235;
+  --shadow-sm:none; --shadow:0 1px 0 rgba(255,255,255,.02); --shadow-lg:0 24px 64px rgba(0,0,0,.6);
+}
+:root[data-density="compact"]{--pad:14px;--row:6px}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:14px/1.5 var(--font);-webkit-font-smoothing:antialiased;font-feature-settings:"cv11","ss01","tnum"}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+button,input,select,textarea{font:inherit;color:inherit}
+svg.ic{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.mono{font-family:var(--mono);font-size:12.5px}
+.muted{color:var(--ink-3)} .small{font-size:12px} .hidden{display:none!important} .sp{flex:1}
+.boot{display:grid;place-items:center;height:100vh;color:var(--ink-3)}
+
+/* ---------- shell ---------- */
+.shell{display:grid;grid-template-columns:248px 1fr;min-height:100vh;transition:grid-template-columns .2s}
+.shell.collapsed{grid-template-columns:68px 1fr}
+.side{background:var(--side);color:var(--side-ink);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow:hidden}
+.brand{display:flex;align-items:center;gap:11px;padding:18px 18px 16px;color:#fff;white-space:nowrap}
+.brand .mark{width:32px;height:32px;border-radius:9px;flex:none;display:grid;place-items:center;background:conic-gradient(from 210deg,#6366f1,#22d3ee,#34d399,#6366f1);box-shadow:0 0 0 1px rgba(255,255,255,.12) inset}
+.brand .mark svg{stroke:#fff;width:17px;height:17px}
+.brand b{font-size:15.5px;letter-spacing:.1px;display:block;line-height:1.2}
+.brand small{font-size:11px;color:var(--side-ink);display:block}
+.navgrp{padding:6px 12px}
+.navgrp .lbl{font-size:10.5px;font-weight:700;letter-spacing:.9px;text-transform:uppercase;color:#5d6882;padding:12px 10px 6px;white-space:nowrap}
+.nav a{display:flex;align-items:center;gap:12px;padding:8px 10px;border-radius:9px;color:var(--side-ink);margin:1px 0;white-space:nowrap;position:relative}
+.nav a:hover{background:var(--side-2);color:#fff;text-decoration:none}
+.nav a.on{background:linear-gradient(90deg,rgba(99,102,241,.28),rgba(99,102,241,.08));color:#fff}
+.nav a.on::before{content:"";position:absolute;left:-12px;top:8px;bottom:8px;width:3px;border-radius:0 3px 3px 0;background:#818cf8}
+.nav .badge{margin-left:auto;background:#f59e0b;color:#111;border-radius:10px;font-size:11px;padding:0 7px;font-weight:700;line-height:18px}
+.side-foot{margin-top:auto;padding:14px 18px;border-top:1px solid rgba(255,255,255,.06);font-size:11.5px;white-space:nowrap}
+.mode{display:inline-flex;align-items:center;gap:7px;padding:4px 10px;border-radius:20px;background:rgba(52,211,153,.12);color:#6ee7b7;font-weight:600;font-size:11.5px}
+.mode i{width:7px;height:7px;border-radius:50%;background:#34d399;box-shadow:0 0 0 3px rgba(52,211,153,.2)}
+.mode.team{background:rgba(129,140,248,.14);color:#c7d2fe}.mode.team i{background:#818cf8;box-shadow:0 0 0 3px rgba(129,140,248,.25)}
+.collapsed .brand div,.collapsed .navgrp .lbl,.collapsed .nav a span,.collapsed .nav .badge,.collapsed .side-foot .ver{display:none}
+.collapsed .nav a{justify-content:center}
+.collapsed .side-foot{padding:14px 8px;text-align:center}
+.main{min-width:0;display:flex;flex-direction:column}
+.top{display:flex;align-items:center;gap:10px;height:60px;padding:0 24px;background:color-mix(in srgb,var(--surface) 88%,transparent);backdrop-filter:saturate(1.4) blur(10px);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:10}
+.crumb{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-3);min-width:0}
+.crumb b{color:var(--ink);font-size:16px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.search{display:flex;align-items:center;gap:8px;width:min(360px,30vw);height:36px;padding:0 10px 0 12px;border:1px solid var(--line);background:var(--surface-2);border-radius:10px;color:var(--ink-3);cursor:pointer}
+.search:hover{border-color:var(--line-2)}
+.search span{flex:1;font-size:13px;white-space:nowrap;overflow:hidden}
+kbd{font:600 11px var(--font);background:var(--surface);border:1px solid var(--line-2);border-bottom-width:2px;border-radius:5px;padding:1px 6px;color:var(--ink-2)}
+.iconbtn{width:36px;height:36px;display:grid;place-items:center;border-radius:10px;border:1px solid transparent;background:transparent;color:var(--ink-2);cursor:pointer}
+.iconbtn:hover{background:var(--hover);color:var(--ink)}
+.avatar{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:13px;color:#fff;background:linear-gradient(135deg,#6366f1,#06b6d4);cursor:pointer;border:0}
+.menu{position:absolute;right:20px;top:56px;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow-lg);min-width:230px;padding:6px;z-index:30}
+.menu .hd{padding:10px 12px;border-bottom:1px solid var(--line);margin-bottom:4px}
+.menu button{display:flex;width:100%;align-items:center;gap:10px;padding:8px 12px;border:0;background:none;border-radius:8px;cursor:pointer;text-align:left}
+.menu button:hover{background:var(--hover)}
+.page{padding:24px 28px 64px;max-width:1560px;width:100%}
+.ph{display:flex;align-items:flex-end;gap:16px;margin-bottom:20px;flex-wrap:wrap}
+.ph h1{font-size:24px;line-height:1.2;margin:0;font-weight:700;letter-spacing:-.3px}
+.ph p{margin:4px 0 0;color:var(--ink-3)}
+
+/* ---------- elements ---------- */
+.btn{display:inline-flex;align-items:center;gap:7px;height:36px;padding:0 14px;border:1px solid var(--line-2);background:var(--surface);border-radius:9px;cursor:pointer;white-space:nowrap;font-weight:550;box-shadow:var(--shadow-sm);color:var(--ink)}
+.btn:hover{background:var(--hover);text-decoration:none}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.pri:hover{background:var(--accent-2);border-color:var(--accent-2)}
+.btn.ok{background:var(--green);border-color:var(--green);color:#fff} .btn.bad{background:var(--red);border-color:var(--red);color:#fff}
+:root[data-theme="dark"] .btn.ok,:root[data-theme="dark"] .btn.bad{color:#0a0f1c}
+.btn.ghost{border-color:transparent;background:transparent;box-shadow:none}
+.btn.sm{height:30px;padding:0 10px;font-size:12.5px}
+.btn[disabled]{opacity:.5;cursor:not-allowed}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);padding:var(--pad);margin-bottom:18px}
+.card>.hd{display:flex;align-items:center;gap:10px;margin:-4px 0 14px}
+.card>.hd h2{font-size:14.5px;margin:0;font-weight:650}
+.card>.hd .sub{color:var(--ink-3);font-size:12.5px}
+.card h3{font-size:12px;margin:18px 0 8px;font-weight:700;color:var(--ink-3);text-transform:uppercase;letter-spacing:.6px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.grid{display:grid;gap:18px}
+.g2{grid-template-columns:1fr 1fr} .g3{grid-template-columns:repeat(3,1fr)} .g32{grid-template-columns:2fr 1fr} .g23{grid-template-columns:1fr 2fr}
+@media (max-width:1180px){.g2,.g3,.g32,.g23{grid-template-columns:minmax(0,1fr)}}
+.grid>*{min-width:0}
+input[type=text],input[type=password],input[type=date],select,textarea{height:36px;border:1px solid var(--line-2);background:var(--surface);border-radius:9px;padding:0 11px;outline:none}
+textarea{height:auto;min-height:84px;padding:9px 11px;width:100%;resize:vertical}
+input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+label.f{display:block;font-size:12px;color:var(--ink-2);margin:12px 0 5px;font-weight:600}
+.callout{display:flex;gap:10px;align-items:flex-start;border-radius:10px;padding:11px 14px;margin:10px 0;border:1px solid}
+.callout.info{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 25%,transparent)}
+.callout.warn{background:var(--amber-soft);border-color:color-mix(in srgb,var(--amber) 30%,transparent)}
+.callout.err{background:var(--red-soft);border-color:color-mix(in srgb,var(--red) 30%,transparent);color:var(--red)}
+
+/* ---------- status ---------- */
+.chip{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border-radius:20px;font-size:11.5px;font-weight:650;white-space:nowrap;letter-spacing:.2px}
+.chip::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.chip.nodot::before{display:none}
+.s-YES{background:var(--red-soft);color:var(--red)} .s-NO{background:var(--green-soft);color:var(--green)}
+.s-REVIEW{background:var(--amber-soft);color:var(--amber)} .s-NA{background:var(--grey-soft);color:var(--grey)}
+.s-done,.s-approved{background:var(--green-soft);color:var(--green)} .s-running{background:var(--accent-soft);color:var(--accent)}
+.s-failed{background:var(--red-soft);color:var(--red)} .s-draft,.s-rejected,.s-revoked{background:var(--grey-soft);color:var(--grey)}
+.s-proposed{background:var(--amber-soft);color:var(--amber)}
+.conf{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:650}
+.conf i{display:inline-flex;gap:2px} .conf i b{width:4px;height:11px;border-radius:2px;background:var(--line-2)}
+.c-High{color:var(--green)} .c-High i b{background:var(--green)}
+.c-Medium{color:var(--amber)} .c-Medium i b:nth-child(-n+2){background:var(--amber)}
+.c-Low{color:var(--red)} .c-Low i b:first-child{background:var(--red)}
+.c-NA{color:var(--grey)}
+.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:6px;background:var(--grey-soft);color:var(--ink-2);font-weight:600}
+.tag.risk{background:var(--red-soft);color:var(--red)}
+
+/* ---------- KPI ---------- */
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px;margin-bottom:18px}
+.kpi{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px 12px;box-shadow:var(--shadow);position:relative;overflow:hidden}
+.kpi .l{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-2);font-weight:600}
+.kpi .l .dot{width:8px;height:8px;border-radius:3px}
+.kpi .v{font-size:30px;font-weight:700;letter-spacing:-.6px;margin-top:6px;line-height:1.1}
+.kpi .f{display:flex;align-items:center;gap:8px;margin-top:6px;min-height:28px}
+.kpi .s{font-size:12px;color:var(--ink-3)}
+.delta{font-size:12px;font-weight:700;padding:1px 6px;border-radius:6px}
+.delta.up-bad,.delta.down-good{} .delta.bad{background:var(--red-soft);color:var(--red)} .delta.good{background:var(--green-soft);color:var(--green)} .delta.flat{background:var(--grey-soft);color:var(--grey)}
+.spark{margin-left:auto;width:84px;height:28px}
+.spark path.l{fill:none;stroke-width:1.8} .spark path.a{opacity:.14}
+
+/* ---------- charts ---------- */
+.donut{display:flex;align-items:center;gap:22px}
+.donut svg{width:150px;height:150px;flex:none}
+.donut .center{font-size:26px;font-weight:700;fill:var(--ink)} .donut .cl{font-size:11px;fill:var(--ink-3)}
+.legend{display:grid;gap:8px;flex:1}
+.legend div{display:flex;align-items:center;gap:9px;font-size:13px}
+.legend i{width:10px;height:10px;border-radius:3px;flex:none}
+.legend b{margin-left:auto;font-variant-numeric:tabular-nums}
+.stack{display:flex;height:8px;border-radius:5px;overflow:hidden;background:var(--grey-soft);min-width:80px}
+.stack span{display:block;height:100%}
+.bars{display:flex;align-items:flex-end;gap:8px;height:180px;padding-top:8px;border-bottom:1px solid var(--line)}
+.bar{flex:1;display:flex;flex-direction:column-reverse;max-width:42px;cursor:pointer;border-radius:5px 5px 0 0;overflow:hidden;opacity:.92}
+.bar:hover{opacity:1;box-shadow:0 0 0 2px var(--accent-soft)}
+.bar span{display:block}
+.axis{display:flex;gap:8px;font-size:10.5px;color:var(--ink-3);margin-top:6px}
+.axis span{flex:1;max-width:42px;text-align:center;overflow:hidden;white-space:nowrap}
+.hbar{display:grid;grid-template-columns:minmax(120px,240px) 1fr 34px;gap:12px;align-items:center;margin:9px 0;font-size:13px}
+.hbar .t{height:8px;background:var(--grey-soft);border-radius:5px;overflow:hidden}
+.hbar .t span{display:block;height:100%;background:linear-gradient(90deg,var(--accent),#22d3ee);border-radius:5px}
+.attn{display:flex;gap:12px;align-items:flex-start;padding:11px 4px;border-bottom:1px solid var(--line);cursor:pointer}
+.attn:last-child{border-bottom:0} .attn:hover{background:var(--hover);border-radius:8px}
+.attn .t{flex:1;min-width:0} .attn .t b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.attn .t div{font-size:12px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.hero{display:flex;align-items:center;gap:18px;padding:18px 20px;border-radius:var(--r);margin-bottom:18px;border:1px solid var(--line);background:radial-gradient(1200px 200px at 0% 0%,var(--accent-soft),transparent),var(--surface);box-shadow:var(--shadow)}
+.ring{width:54px;height:54px;flex:none}
+.hero h2{margin:0;font-size:17px} .hero p{margin:2px 0 0;color:var(--ink-3);font-size:13px}
+
+/* ---------- tables ---------- */
+.tw{overflow:auto;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--shadow)}
+table{border-collapse:separate;border-spacing:0;width:100%}
+th,td{padding:var(--row) 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+tbody tr:last-child td{border-bottom:0}
+th{position:sticky;top:0;background:var(--surface-2);font-size:11.5px;color:var(--ink-3);font-weight:700;text-transform:uppercase;letter-spacing:.5px;white-space:nowrap;z-index:1}
+tr.click{cursor:pointer} tr.click:hover td{background:var(--hover)}
+tr.sel td{background:var(--accent-soft)!important}
+tr.sel td:first-child{box-shadow:inset 3px 0 0 var(--accent)}
+td.trunc{max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+td.wrap{max-width:380px;white-space:normal;word-break:break-word}
+td.num{text-align:right;font-variant-numeric:tabular-nums}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.toolbar .q{position:relative;flex:1;min-width:240px;max-width:420px}
+.toolbar .q svg{position:absolute;left:10px;top:9px;color:var(--ink-3)}
+.toolbar .q input{width:100%;padding-left:34px}
+.seg{display:inline-flex;background:var(--grey-soft);border-radius:10px;padding:3px;gap:2px}
+.seg a{padding:5px 12px;border-radius:8px;color:var(--ink-2);font-weight:600;font-size:13px;white-space:nowrap}
+.seg a:hover{text-decoration:none;color:var(--ink)}
+.seg a.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-sm)}
+.seg a .n{font-size:11px;color:var(--ink-3);margin-left:5px}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(420px,44%);gap:18px;align-items:start}
+.split.nodetail{grid-template-columns:1fr}
+.pane{position:sticky;top:78px;max-height:calc(100vh - 96px);overflow:auto;background:var(--bg);border-radius:var(--r)}
+@media (max-width:1280px){.split{grid-template-columns:1fr}.pane{display:none}}
+.empty{text-align:center;padding:42px 20px;color:var(--ink-3)}
+.empty svg{width:40px;height:40px;stroke:var(--line-2);margin-bottom:10px}
+
+/* ---------- detail ---------- */
+.dhead{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;margin-bottom:14px;box-shadow:var(--shadow)}
+.dhead .meta{font-size:12px;color:var(--ink-3)}
+.dhead h2{margin:3px 0 12px;font-size:17px;word-break:break-all}
+.vflow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.vbox{border:1px solid var(--line);border-radius:10px;padding:7px 12px;background:var(--surface-2)}
+.vbox .l{font-size:10.5px;color:var(--ink-3);text-transform:uppercase;font-weight:700;letter-spacing:.5px;margin-bottom:3px}
+.steps{list-style:none;margin:0;padding:0}
+.steps li{display:grid;grid-template-columns:24px minmax(150px,240px) 1fr;gap:10px;padding:8px 0;border-bottom:1px dashed var(--line);align-items:start}
+.steps li:last-child{border-bottom:0}
+.steps .i{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:800}
+.steps .PASS .i{background:var(--green-soft);color:var(--green)} .steps .FAIL .i{background:var(--red-soft);color:var(--red)} .steps .INFO .i{background:var(--accent-soft);color:var(--accent)}
+.steps .d{font-family:var(--mono);font-size:12px;color:var(--ink-2);word-break:break-word}
+.kv{display:grid;grid-template-columns:150px 1fr;gap:7px 14px}
+.kv .k{color:var(--ink-3);font-size:12.5px} .kv .v{word-break:break-word}
+.bad-txt{color:var(--red);font-weight:650}
+td.hit{background:var(--green-soft)} td.miss{background:var(--red-soft)}
+tr.used td:first-child{box-shadow:inset 3px 0 0 var(--accent)}
+
+/* ---------- upload ---------- */
+.drop{border:1.5px dashed var(--line-2);border-radius:var(--r);padding:22px 18px;text-align:center;background:var(--surface);transition:.15s;box-shadow:var(--shadow)}
+.drop.over{border-color:var(--accent);background:var(--accent-soft)}
+.drop .ic-wrap{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;margin:0 auto 10px;background:var(--accent-soft);color:var(--accent)}
+.drop h3{margin:0 0 3px;font-size:14.5px;text-transform:none;letter-spacing:0;color:var(--ink)}
+.req{color:var(--red);font-size:10.5px;font-weight:700;letter-spacing:.5px;margin-left:6px}
+.flist{list-style:none;padding:0;margin:12px 0 0;text-align:left;max-height:230px;overflow:auto}
+.flist li{display:flex;gap:8px;align-items:center;padding:6px 6px;border-top:1px solid var(--line);font-size:12.5px}
+.flist li .nm{flex:1;word-break:break-all}
+.st-ok{color:var(--green)} .st-err{color:var(--red)} .st-up{color:var(--accent)}
+.log{background:#0a0f1c;color:#c9d7ff;border-radius:10px;padding:14px;max-height:360px;overflow:auto;font:12px/1.6 var(--mono);white-space:pre-wrap}
+.progress{height:6px;border-radius:4px;background:var(--grey-soft);overflow:hidden;margin:12px 0}
+.progress span{display:block;height:100%;width:40%;background:linear-gradient(90deg,var(--accent),#22d3ee);border-radius:4px;animation:slide 1.2s ease-in-out infinite}
+@keyframes slide{0%{transform:translateX(-100%)}100%{transform:translateX(260%)}}
+
+/* ---------- overlays ---------- */
+.scrim{position:fixed;inset:0;background:rgba(8,12,24,.45);backdrop-filter:blur(2px);z-index:40}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(760px,96vw);background:var(--bg);z-index:41;overflow:auto;box-shadow:var(--shadow-lg);padding:16px}
+.palette{position:fixed;top:12vh;left:50%;transform:translateX(-50%);width:min(640px,94vw);background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow-lg);z-index:42;overflow:hidden}
+.palette .in{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line)}
+.palette input{flex:1;border:0;outline:0;background:transparent;font-size:15px;height:auto;padding:0;box-shadow:none!important}
+.palette .res{max-height:52vh;overflow:auto;padding:6px}
+.palette .grp{font-size:10.5px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:var(--ink-3);padding:10px 10px 4px}
+.palette .it{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:9px;cursor:pointer}
+.palette .it.on,.palette .it:hover{background:var(--accent-soft)}
+.palette .it .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.palette .ft{display:flex;gap:14px;padding:9px 14px;border-top:1px solid var(--line);font-size:11.5px;color:var(--ink-3)}
+.toast{position:fixed;bottom:22px;right:22px;display:flex;align-items:center;gap:10px;background:var(--ink);color:var(--bg);padding:11px 16px;border-radius:10px;z-index:60;box-shadow:var(--shadow-lg);max-width:440px;animation:pop .18s ease-out}
+.toast.bad{background:var(--red);color:#fff}
+@keyframes pop{from{transform:translateY(8px);opacity:0}}
+.sk{background:linear-gradient(90deg,var(--grey-soft),var(--hover),var(--grey-soft));background-size:200% 100%;animation:sh 1.2s infinite;border-radius:8px}
+@keyframes sh{to{background-position:-200% 0}}
+
+/* ---------- login ---------- */
+.login{min-height:100vh;display:grid;grid-template-columns:1.1fr 1fr;background:var(--surface)}
+.login .art{background:radial-gradient(900px 500px at 10% 10%,#312e81 0,transparent 60%),radial-gradient(700px 500px at 90% 90%,#0e7490 0,transparent 55%),#0a0f1c;color:#dbe4ff;padding:56px;display:flex;flex-direction:column;justify-content:space-between}
+.login .art h1{font-size:34px;line-height:1.15;margin:0 0 14px;color:#fff;letter-spacing:-.5px;max-width:460px}
+.login .art p{color:#a5b4fc;max-width:440px}
+.login .art ul{padding:0;list-style:none;margin:22px 0 0;display:grid;gap:10px;color:#c7d2fe}
+.login .art li{display:flex;gap:10px;align-items:center}
+.login .form{display:grid;place-items:center;padding:30px}
+.login form{width:min(360px,92vw)}
+.login form h2{font-size:22px;margin:0 0 4px}
+.login form input{width:100%;height:42px}
+.login form .btn{width:100%;justify-content:center;height:42px;margin-top:18px}
+@media (max-width:900px){.login{grid-template-columns:1fr}.login .art{display:none}}
+.top .row{flex-wrap:nowrap}.crumb a{white-space:nowrap}.delta,.kpi .s{white-space:nowrap}
+.hero{flex-wrap:wrap}
+@media (max-width:820px){
+.shell,.shell.collapsed{grid-template-columns:minmax(0,1fr)}
+.side{position:static;height:auto;flex-direction:row;flex-wrap:wrap;align-items:center;padding:6px 10px;gap:2px}
+.brand{padding:8px 8px}.brand div{display:none}
+.navgrp{padding:0}.navgrp .lbl,.side-foot,.nav a span,.nav .badge{display:none}
+.nav{display:flex}.nav a{padding:9px}.nav a.on::before{display:none}
+.top{height:auto;min-height:56px;flex-wrap:wrap;padding:8px 16px;row-gap:8px}
+.top>.iconbtn:first-child,.top>.iconbtn[title*="rows"],.search span,.search kbd{display:none}
+.top .row{order:9;width:100%;flex-wrap:wrap}
+.search{width:auto;padding:0 10px}
+.page{padding:18px 16px 50px}
+.ph h1{font-size:21px}
+.hero{padding:16px}.hero .sp{display:none}
+.kpis{grid-template-columns:1fr 1fr}
+.donut{flex-direction:column;align-items:stretch}.donut svg{align-self:center}
+.hbar{grid-template-columns:1fr 1fr 28px}
+.toolbar .q{min-width:100%}
+.steps li{grid-template-columns:24px 1fr}.steps li .d{grid-column:2}
+.kv{grid-template-columns:1fr}
+.drawer{padding:10px}
+}
+.ic-wrap{width:48px;height:48px;border-radius:12px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent);flex:none}
+.trunc-b{max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.avatar.sm{width:26px;height:26px;font-size:11px;cursor:default}
+h2.big{font-size:19px;margin:2px 0 0;font-weight:700;letter-spacing:-.2px}
+svg.ic.muted{color:var(--ink-3)}
+.detail .card{margin-bottom:14px}
+.attn svg.ic{margin-top:2px;color:var(--ink-3)}
+a.attn{color:inherit;text-decoration:none}
+.card .empty h2{margin:6px 0;color:var(--ink)}
+.palette .res .card{box-shadow:none;border:0;margin:0}
+.palette .res input{width:100%}
+"""
+
+WEB_APP_JS = r"""
+'use strict';
+(function () {
+const S = { me: null, cache: {}, poll: null, theme: 'light', density: 'comfy', collapsed: false, sel: null, runs: [] };
+const $app = document.getElementById('app');
+const R = ['viewer', 'analyst', 'reviewer', 'admin'];
+const COL = { YES: 'var(--c-yes)', REVIEW: 'var(--c-rev)', NO: 'var(--c-no)', NA: 'var(--c-na)' };
+
+/* ---------- helpers ---------- */
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  if (attrs) for (const k in attrs) {
+    const v = attrs[k];
+    if (v === null || v === undefined || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k === 'text') e.textContent = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'value') e.value = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  add(e, kids);
+  return e;
+}
+function add(e, kids) {
+  for (const c of [kids].flat(9)) {
+    if (c === null || c === undefined || c === false) continue;
+    e.appendChild(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(String(c)) : c);
+  }
+  return e;
+}
+function svg(tag, attrs, ...kids) {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const k in attrs || {}) e.setAttribute(k, attrs[k]);
+  kids.flat().forEach(c => c && e.appendChild(c));
+  return e;
+}
+const ICONS = {
+  home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
+  plus: 'M12 5v14M5 12h14',
+  runs: 'M4 6h16M4 12h16M4 18h10',
+  shield: 'M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z|m9 12 2 2 4-4',
+  clock: 'M12 7v5l3 2|M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z',
+  users: 'M16 19v-1a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v1|M9.5 10a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z|M21 19v-1a4 4 0 0 0-3-3.9|M15.5 3.1a3.5 3.5 0 0 1 0 6.8',
+  help: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z|M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14|M12 17.5v.01',
+  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z|m20 20-3.5-3.5',
+  sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z|M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
+  moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z',
+  rows: 'M3 6h18M3 12h18M3 18h18',
+  menu: 'M4 6h16M4 12h16M4 18h16',
+  pulse: 'M3 12h4l3-8 4 16 3-8h4',
+  upload: 'M12 16V4|m6 10 6-6 6 6|M4 20h16',
+  folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  file: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z|M14 3v5h5',
+  play: 'm7 4 13 8-13 8z',
+  dl: 'M12 4v12|m6 10 6 6 6-6|M4 20h16',
+  refresh: 'M20 12a8 8 0 1 1-2.3-5.7L20 8|M20 3v5h-5',
+  x: 'M6 6l12 12M18 6 6 18',
+  check: 'm5 12 5 5 9-10',
+  alert: 'M12 9v4|M12 17v.01|M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z',
+  key: 'M15 7a4 4 0 1 0-3.9 5L4 19v2h3v-2h2v-2h2l1.1-1.1A4 4 0 0 0 15 7z',
+  logout: 'M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3|M10 17l-5-5 5-5|M5 12h11',
+  lock: 'M6 11h12v10H6z|M8 11V7a4 4 0 0 1 8 0v4',
+  arrow: 'M5 12h14|m13 6 6 6-6 6',
+  flask: 'M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3',
+  layers: 'm12 3 9 5-9 5-9-5z|m3 13 9 5 9-5',
+  cmd: 'M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z',
+  side: 'M4 4h16v16H4z|M9 4v16',
+};
+function ic(name, cls) {
+  return svg('svg', { class: 'ic' + (cls ? ' ' + cls : ''), viewBox: '0 0 24 24', 'aria-hidden': 'true' },
+    (ICONS[name] || '').split('|').map(d => svg('path', { d })));
+}
+function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); return n; }
+function stKey(st) { return st === 'N/A' ? 'NA' : st; }
+const ST_LABEL = { YES: 'PIR issue', NO: 'Implemented', REVIEW: 'Review', 'N/A': 'N/A' };
+function pill(st, long) { return el('span', { class: 'chip s-' + stKey(st), title: 'PIR ISSUE = ' + st, text: long ? (ST_LABEL[st] || st || '-') : (st || '-') }); }
+function chip(cls, text, title) { return el('span', { class: 'chip ' + cls, text, title: title || null }); }
+function conf(c) {
+  const k = c === 'N/A' || !c ? 'NA' : c;
+  return el('span', { class: 'conf c-' + k, title: 'Confidence: ' + (c || '-') }, el('i', {}, el('b'), el('b'), el('b')), c || '-');
+}
+function fmtSize(n) { return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
+function can(role) { return S.me && R.indexOf(S.me.role) >= R.indexOf(role); }
+function initials(u) { const p = String(u || '?').split(/[\s._-]+/).filter(Boolean); return ((p[0] || '?')[0] + (p[1] ? p[1][0] : '')).toUpperCase(); }
+function toast(msg, bad) {
+  const t = el('div', { class: 'toast' + (bad ? ' bad' : '') }, ic(bad ? 'alert' : 'check'), el('span', { text: msg }));
+  document.body.appendChild(t); setTimeout(() => t.remove(), bad ? 6000 : 3000);
+}
+async function api(method, url, body, raw) {
+  const opt = { method, headers: { 'X-PP': '1' }, credentials: 'same-origin' };
+  if (raw) { opt.body = raw; opt.headers['Content-Type'] = 'application/octet-stream'; }
+  else if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; }
+  const r = await fetch('/api/' + url, opt);
+  let d = null;
+  try { d = await r.json(); } catch (e) { d = {}; }
+  if (r.status === 401 && url !== 'login') { S.me = null; renderLogin(); throw new Error(d.error || 'Please sign in'); }
+  if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+  return d;
+}
+function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { } return null; }
+function setTheme(t) { S.theme = t; document.documentElement.setAttribute('data-theme', t); store('pp_theme', t); }
+function setDensity(d) { S.density = d; document.documentElement.setAttribute('data-density', d); store('pp_density', d); }
+(function initPrefs() {
+  let t = store('pp_theme');
+  if (!t) { try { t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; } catch (e) { t = 'light'; } }
+  setTheme(t); setDensity(store('pp_density') || 'comfy'); S.collapsed = store('pp_side') === '1';
+})();
+function greet() { const h = new Date().getHours(); return h < 12 ? 'Good morning' : (h < 18 ? 'Good afternoon' : 'Good evening'); }
+function overlay(content, cls, onclose) {
+  const close = () => { bg.remove(); box.remove(); document.removeEventListener('keydown', esc); onclose && onclose(); };
+  const esc = e => { if (e.key === 'Escape') close(); };
+  const bg = el('div', { class: 'scrim', onclick: close });
+  const box = el('div', { class: cls, role: 'dialog' }, typeof content === 'function' ? content(close) : content);
+  document.body.append(bg, box);
+  document.addEventListener('keydown', esc);
+  return close;
+}
+function pct(v, total) { return total ? Math.round(100 * v / total) : 0; }
+
+/* ---------- small charts ---------- */
+function spark(values, color) {
+  const w = 84, h = 28, n = values.length;
+  const s = svg('svg', { class: 'spark', viewBox: '0 0 ' + w + ' ' + h, preserveAspectRatio: 'none' });
+  if (n < 2) return s;
+  const max = Math.max(...values), min = Math.min(...values), rng = (max - min) || 1;
+  const pts = values.map((v, i) => [(i / (n - 1)) * w, h - 3 - ((v - min) / rng) * (h - 6)]);
+  const d = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
+  s.appendChild(svg('path', { class: 'a', d: d + ' L' + w + ' ' + h + ' L0 ' + h + ' Z', fill: color }));
+  s.appendChild(svg('path', { class: 'l', d, stroke: color }));
+  return s;
+}
+function donut(parts, centerText, centerLabel) {
+  const total = parts.reduce((a, p) => a + p[1], 0);
+  const r = 58, c = 2 * Math.PI * r;
+  const g = svg('svg', { viewBox: '0 0 150 150' });
+  g.appendChild(svg('circle', { cx: 75, cy: 75, r, fill: 'none', stroke: 'var(--grey-soft)', 'stroke-width': 16 }));
+  let off = 0;
+  parts.forEach(([, v, col]) => {
+    if (!v) return;
+    const len = c * v / total;
+    g.appendChild(svg('circle', { cx: 75, cy: 75, r, fill: 'none', stroke: col, 'stroke-width': 16,
+      'stroke-dasharray': Math.max(0, len - 2) + ' ' + (c - Math.max(0, len - 2)), 'stroke-dashoffset': -off, transform: 'rotate(-90 75 75)' }));
+    off += len;
+  });
+  const t1 = svg('text', { x: 75, y: 76, 'text-anchor': 'middle', class: 'center' }); t1.textContent = centerText;
+  const t2 = svg('text', { x: 75, y: 96, 'text-anchor': 'middle', class: 'cl' }); t2.textContent = centerLabel;
+  g.append(t1, t2);
+  return g;
+}
+function ring(value) {
+  const r = 22, c = 2 * Math.PI * r, v = Math.max(0, Math.min(100, value));
+  const col = v >= 95 ? 'var(--c-no)' : (v >= 80 ? 'var(--c-rev)' : 'var(--c-yes)');
+  const g = svg('svg', { class: 'ring', viewBox: '0 0 54 54' },
+    svg('circle', { cx: 27, cy: 27, r, fill: 'none', stroke: 'var(--grey-soft)', 'stroke-width': 6 }),
+    svg('circle', { cx: 27, cy: 27, r, fill: 'none', stroke: col, 'stroke-width': 6, 'stroke-linecap': 'round',
+      'stroke-dasharray': (c * v / 100) + ' ' + c, transform: 'rotate(-90 27 27)' }));
+  const t = svg('text', { x: 27, y: 31, 'text-anchor': 'middle', 'font-size': 12, 'font-weight': 700, fill: 'var(--ink)' });
+  t.textContent = Math.round(v) + '%'; g.appendChild(t);
+  return g;
+}
+function stackBar(parts) {
+  const total = parts.reduce((a, p) => a + p[1], 0);
+  const b = el('div', { class: 'stack', title: parts.map(p => p[0] + ' ' + p[1]).join(' · ') });
+  parts.forEach(([, v, col]) => { if (!v) return; const s = el('span'); s.style.width = (100 * v / total) + '%'; s.style.background = col; b.appendChild(s); });
+  return b;
+}
+
+/* ---------- login ---------- */
+function renderLogin(msg) {
+  stopPoll();
+  const u = el('input', { type: 'text', autocomplete: 'username', placeholder: 'e.g. priya' });
+  const p = el('input', { type: 'password', autocomplete: 'current-password', placeholder: '••••••••••' });
+  const err = el('div', { class: msg ? 'callout err' : 'hidden', text: msg || '' });
+  const go = async (ev) => {
+    ev.preventDefault();
+    try { await api('POST', 'login', { user: u.value, password: p.value }); await boot(); }
+    catch (e) { err.className = 'callout err'; err.textContent = e.message; }
+  };
+  const feat = t => el('li', {}, ic('check'), t);
+  clear($app).appendChild(el('div', { class: 'login' },
+    el('div', { class: 'art' },
+      el('div', { class: 'brand' }, el('div', { class: 'mark' }, ic('pulse')), el('div', {}, el('b', { text: 'PolicyPulse' }), el('small', { text: 'Firewall change audit' }))),
+      el('div', {},
+        el('h1', { text: 'Every firewall change, checked against what was approved.' }),
+        el('p', { text: 'AlgoSec change reports matched line by line against RFC port sheets. Every verdict comes with its evidence.' }),
+        el('ul', {}, feat('Step-by-step explanation for every verdict'), feat('Maker-checker overrides for false positives'),
+          feat('QA sampling measures real accuracy'), feat('Evidence pack with SHA-256 chain of custody'))),
+      el('div', { class: 'small', text: 'Runs on your network only. No data leaves this server.' })),
+    el('div', { class: 'form' },
+      el('form', { onsubmit: go },
+        el('h2', { text: 'Sign in' }),
+        el('div', { class: 'muted', text: 'Use the account your PolicyPulse admin gave you.' }),
+        err,
+        el('label', { class: 'f', text: 'User name' }), u,
+        el('label', { class: 'f', text: 'Password' }), p,
+        el('button', { class: 'btn pri', type: 'submit' }, 'Sign in', ic('arrow'))))));
+  u.focus();
+}
+
+/* ---------- shell ---------- */
+const NAV = [
+  ['Overview', [['dashboard', 'Dashboard', 'home', 'viewer']]],
+  ['Audit', [['new', 'New audit', 'plus', 'analyst'], ['runs', 'Audit runs', 'runs', 'viewer']]],
+  ['Review', [['overrides', 'Overrides', 'shield', 'viewer'], ['trail', 'Audit trail', 'clock', 'reviewer']]],
+  ['Admin', [['users', 'Users', 'users', 'admin'], ['help', 'How it works', 'help', 'viewer']]],
+];
+let pendingCount = 0;
+function shell(title, active, content, actions, crumb) {
+  const local = S.me.local;
+  const groups = NAV.map(([lbl, items]) => {
+    const vis = items.filter(n => can(n[3]) && !(local && (n[0] === 'users' || n[0] === 'trail' && false)));
+    if (!vis.length) return null;
+    return el('div', { class: 'navgrp' }, el('div', { class: 'lbl', text: lbl }),
+      el('nav', { class: 'nav' }, vis.map(n => el('a', { href: '#/' + n[0], class: active === n[0] ? 'on' : '', title: n[1] },
+        ic(n[2]), el('span', { text: n[1] }),
+        n[0] === 'overrides' && pendingCount ? el('span', { class: 'badge', text: pendingCount }) : null))));
+  });
+  const side = el('aside', { class: 'side' },
+    el('div', { class: 'brand' }, el('div', { class: 'mark' }, ic('pulse')), el('div', {}, el('b', { text: 'PolicyPulse' }), el('small', { text: 'Firewall change audit' }))),
+    groups,
+    el('div', { class: 'side-foot' },
+      el('div', { class: 'mode' + (local ? '' : ' team'), title: local ? 'Runs only on this PC (127.0.0.1). Nothing is shared.' : 'Shared team server' }, el('i'), el('span', { text: local ? 'Offline · this PC' : 'Team server' })),
+      el('div', { class: 'ver muted small', text: 'v' + S.me.version })));
+  const top = el('header', { class: 'top' },
+    el('button', { class: 'iconbtn', title: 'Collapse sidebar', onclick: () => { S.collapsed = !S.collapsed; store('pp_side', S.collapsed ? '1' : '0'); $app.firstChild.classList.toggle('collapsed', S.collapsed); } }, ic('side')),
+    el('div', { class: 'crumb' }, crumb ? [el('a', { href: crumb[1], text: crumb[0] }), el('span', { text: '/' })] : null, el('b', { text: title })),
+    el('div', { class: 'sp' }),
+    actions || null,
+    el('div', { class: 'search', role: 'button', tabindex: 0, title: 'Search (Ctrl+K)', onclick: palette, onkeydown: e => { if (e.key === 'Enter') palette(); } },
+      ic('search'), el('span', { text: 'Search rules, runs, RFCs…' }), el('kbd', { text: 'Ctrl K' })),
+    el('button', { class: 'iconbtn', title: S.density === 'compact' ? 'Comfortable rows' : 'Compact rows', onclick: () => { setDensity(S.density === 'compact' ? 'comfy' : 'compact'); } }, ic('rows')),
+    el('button', { class: 'iconbtn', title: 'Light / dark theme', onclick: () => { setTheme(S.theme === 'dark' ? 'light' : 'dark'); route(true); } }, ic(S.theme === 'dark' ? 'sun' : 'moon')),
+    el('button', { class: 'avatar', title: S.me.user + ' (' + S.me.role + ')', onclick: userMenu, text: initials(S.me.user) }));
+  clear($app).appendChild(el('div', { class: 'shell' + (S.collapsed ? ' collapsed' : '') }, side,
+    el('main', { class: 'main' }, top, el('div', { class: 'page' }, content))));
+}
+function userMenu(ev) {
+  ev.stopPropagation();
+  const old = document.querySelector('.menu'); if (old) { old.remove(); return; }
+  const m = el('div', { class: 'menu' },
+    el('div', { class: 'hd' }, el('b', { text: S.me.user }), el('div', { class: 'muted small', text: S.me.local ? 'Local single-user mode · ' + S.me.role : 'Role: ' + S.me.role })),
+    S.me.local ? null : el('button', { onclick: () => { m.remove(); pwDialog(); } }, ic('key'), 'Change password'),
+    el('button', { onclick: () => { m.remove(); location.hash = '#/help'; } }, ic('help'), 'How it works'),
+    el('button', { onclick: () => { m.remove(); palette(); } }, ic('cmd'), 'Command palette', el('span', { class: 'sp' }), el('kbd', { text: 'Ctrl K' })),
+    S.me.local ? null : el('button', { onclick: async () => { m.remove(); await api('POST', 'logout', {}); S.me = null; renderLogin(); } }, ic('logout'), 'Sign out'));
+  document.body.appendChild(m);
+  setTimeout(() => document.addEventListener('click', function h(e) { if (!m.contains(e.target)) { m.remove(); document.removeEventListener('click', h); } }), 0);
+}
+function pwDialog() {
+  const o = el('input', { type: 'password', placeholder: 'Current password' });
+  const n = el('input', { type: 'password', placeholder: 'New password (min 10)' });
+  overlay(close => el('div', {},
+    el('div', { class: 'in' }, ic('key'), el('b', { text: 'Change password' })),
+    el('div', { class: 'res' }, el('div', { class: 'card' },
+      el('label', { class: 'f', text: 'Current password' }), o, el('label', { class: 'f', text: 'New password' }), n,
+      el('div', { class: 'row' }, el('span', { class: 'sp' }), el('button', { class: 'btn', text: 'Cancel', onclick: close }),
+        el('button', { class: 'btn pri', text: 'Save', onclick: async () => {
+          try { await api('POST', 'me/password', { old: o.value, new: n.value }); toast('Password changed'); close(); } catch (e) { toast(e.message, true); }
+        } }))))), 'palette');
+  o.style.width = '100%'; n.style.width = '100%'; o.focus();
+}
+
+/* ---------- command palette ---------- */
+async function palette() {
+  if (document.querySelector('.palette')) return;
+  const q = el('input', { type: 'text', placeholder: 'Type a page, run, rule name, RFC number, IP…' });
+  const res = el('div', { class: 'res' });
+  let items = [], on = 0;
+  let runs = [];
+  try { runs = await api('GET', 'runs'); } catch (e) { }
+  const latest = runs.find(r => r.status === 'done');
+  if (latest && !S.cache[latest.id]) { try { S.cache[latest.id] = await api('GET', 'runs/' + latest.id + '/results'); } catch (e) { } }
+  const pages = NAV.flatMap(g => g[1]).filter(n => can(n[3]));
+  const close = overlay(el('div', {},
+    el('div', { class: 'in' }, ic('search'), q, el('kbd', { text: 'Esc' })), res,
+    el('div', { class: 'ft' }, el('span', {}, el('kbd', { text: '↑↓' }), ' move'), el('span', {}, el('kbd', { text: 'Enter' }), ' open'),
+      el('span', { class: 'sp' }), el('span', { text: latest ? 'Rules from ' + (latest.label || latest.id) : '' }))), 'palette');
+  function go(it) { close(); it.go(); }
+  function draw() {
+    const s = q.value.trim().toLowerCase();
+    items = [];
+    const add = (grp, icon, t, sub, fn) => items.push({ grp, icon, t, sub, go: fn });
+    pages.filter(p => !s || p[1].toLowerCase().includes(s)).forEach(p => add('Pages', p[2], p[1], '', () => location.hash = '#/' + p[0]));
+    if (!s || 'theme dark light'.includes(s)) add('Actions', S.theme === 'dark' ? 'sun' : 'moon', 'Switch to ' + (S.theme === 'dark' ? 'light' : 'dark') + ' theme', '', () => { setTheme(S.theme === 'dark' ? 'light' : 'dark'); route(true); });
+    runs.filter(r => !s || (r.id + ' ' + (r.label || '') + ' ' + (r.report_date || '')).toLowerCase().includes(s)).slice(0, s ? 8 : 4)
+      .forEach(r => add('Audit runs', 'runs', r.label || r.id, r.id + ' · ' + (r.report_date || '') + ' · ' + r.status, () => location.hash = r.status === 'draft' ? '#/new/' + r.id : '#/run/' + r.id));
+    if (s.length >= 2 && latest && S.cache[latest.id]) {
+      S.cache[latest.id].rules.filter(r => [r.name, r.rfcs.join(' '), r.src, r.dst, r.ports, r.tab].join(' ').toLowerCase().includes(s)).slice(0, 12)
+        .forEach(r => add('Rules', 'shield', r.name, r.tab + ' · ' + r.status + (r.rfcs.length ? ' · RFC' + r.rfcs.join(', RFC') : ''), () => { location.hash = '#/run/' + latest.id + '/all'; setTimeout(() => openRule(latest.id, r.uid), 300); }));
+    }
+    on = Math.min(on, Math.max(0, items.length - 1));
+    clear(res);
+    let g = '';
+    items.forEach((it, i) => {
+      if (it.grp !== g) { g = it.grp; res.appendChild(el('div', { class: 'grp', text: g })); }
+      res.appendChild(el('div', { class: 'it' + (i === on ? ' on' : ''), onclick: () => go(it), onmousemove: () => { if (on !== i) { on = i; draw(); } } },
+        ic(it.icon), el('span', { class: 't', text: it.t }), it.sub ? el('span', { class: 'muted small', text: it.sub }) : null));
+    });
+    if (!items.length) res.appendChild(el('div', { class: 'empty', text: 'No matches' }));
+  }
+  q.addEventListener('input', () => { on = 0; draw(); });
+  q.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown') { on = Math.min(items.length - 1, on + 1); draw(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { on = Math.max(0, on - 1); draw(); e.preventDefault(); }
+    else if (e.key === 'Enter' && items[on]) go(items[on]);
+  });
+  draw(); q.focus();
+}
+
+/* ---------- router ---------- */
+function stopPoll() { if (S.poll) { clearTimeout(S.poll); S.poll = null; } }
+let lastRoute = '';
+async function route(keep) {
+  stopPoll();
+  closeDrawer();
+  const m = document.querySelector('.menu'); if (m) m.remove();
+  const h = (location.hash || '#/dashboard').slice(2).split('/');
+  if (!keep && h.join('/') !== lastRoute) S.sel = null;
+  lastRoute = h.join('/');
+  try {
+    if (h[0] === 'new') return await viewNew(h[1]);
+    if (h[0] === 'runs') return await viewRuns();
+    if (h[0] === 'run') return await viewRun(h[1], h[2] || 'queue');
+    if (h[0] === 'overrides') return await viewOverrides(h[1] || 'proposed');
+    if (h[0] === 'trail') return await viewTrail();
+    if (h[0] === 'users') return await viewUsers();
+    if (h[0] === 'help') return viewHelp();
+    return await viewDashboard();
+  } catch (e) {
+    if (S.me) shell('Something went wrong', '', el('div', { class: 'callout err' }, ic('alert'), el('span', { text: e.message })));
+  }
+}
+window.addEventListener('hashchange', () => route());
+document.addEventListener('keydown', e => {
+  const typing = /INPUT|TEXTAREA|SELECT/.test((e.target && e.target.tagName) || '');
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (S.me) palette(); return; }
+  if (e.key === 'Escape') { closeDrawer(); return; }
+  if (typing || !S.me || document.querySelector('.palette')) return;
+  if (e.key === '/') { const q = document.querySelector('.toolbar .q input'); if (q) { e.preventDefault(); q.focus(); } }
+  if ((e.key === 'j' || e.key === 'k') && S.nav) { e.preventDefault(); S.nav(e.key === 'j' ? 1 : -1); }
+});
+async function refreshPending() {
+  try { const d = await api('GET', 'overrides'); pendingCount = d.overrides.filter(o => o.state === 'proposed').length; } catch (e) { }
+}
+function pageHead(title, sub, right) {
+  return el('div', { class: 'ph' }, el('div', {}, el('h1', { text: title }), sub ? el('p', { text: sub }) : null), el('div', { class: 'sp' }), right || null);
+}
+function skeleton() {
+  const b = (h, w) => { const d = el('div', { class: 'sk' }); d.style.height = h + 'px'; if (w) d.style.width = w; return d; };
+  return el('div', {}, b(28, '260px'), el('div', { class: 'kpis' }, [1, 2, 3, 4].map(() => b(108))), el('div', { class: 'grid g32' }, b(300), b(300)));
+}
+
+/* ---------- dashboard ---------- */
+async function viewDashboard() {
+  if (!$app.querySelector('.shell')) shell('Dashboard', 'dashboard', skeleton());
+  await refreshPending();
+  const d = await api('GET', 'dashboard');
+  const L = d.latest, s = (L && L.summary) || { counts: {}, tool_counts: {}, overrides: {} };
+  const c = s.counts || {}, tc = s.tool_counts || {};
+  const P = (d.previous && d.previous.summary) || null, pc = (P && P.counts) || null;
+  const first = S.me.user.split(/[\s._-]/)[0];
+  const hello = greet() + ', ' + first.charAt(0).toUpperCase() + first.slice(1);
+  if (!L) {
+    return shell('Dashboard', 'dashboard', [pageHead(hello, 'Welcome to PolicyPulse.'),
+      el('div', { class: 'card' }, el('div', { class: 'empty' }, ic('layers'),
+        el('h2', { text: 'No audit yet' }),
+        el('p', { text: 'Upload the AlgoSec Changes Summary reports and the RFC port sheets. PolicyPulse checks every rule and explains each verdict.' }),
+        can('analyst') ? el('a', { class: 'btn pri', href: '#/new' }, ic('plus'), 'Start your first audit') : null))]);
+  }
+  const trend = d.trend || [];
+  const series = st => trend.map(t => (t.counts || {})[st] || 0);
+  function delta(cur, prev, goodWhenDown) {
+    if (prev === null || prev === undefined) return el('span', { class: 's', text: 'first run' });
+    const diff = cur - prev;
+    if (!diff) return el('span', { class: 'delta flat', text: '— same', title: 'Same as previous run' });
+    const good = goodWhenDown ? diff < 0 : diff > 0;
+    return el('span', { class: 'delta ' + (good ? 'good' : 'bad'), title: 'vs previous run (' + prev + ')', text: (diff > 0 ? '▲ ' : '▼ ') + Math.abs(diff) });
+  }
+  const kp = (label, dot, value, deltaEl, sub, sp) => el('div', { class: 'kpi' },
+    el('div', { class: 'l' }, dot ? (() => { const x = el('span', { class: 'dot' }); x.style.background = dot; return x; })() : null, label),
+    el('div', { class: 'v', text: value }),
+    el('div', { class: 'f' }, deltaEl, sub ? el('span', { class: 's', text: sub }) : null, sp || null));
+  const kpis = el('div', { class: 'kpis' },
+    kp('Rules audited', null, s.rules || 0, delta(s.rules || 0, P ? P.rules : null, null), '', spark(trend.map(t => t.rules || 0), 'var(--accent)')),
+    kp('PIR issues', COL.YES, c.YES || 0, delta(c.YES || 0, pc ? pc.YES || 0 : null, true), 'tool ' + (tc.YES || 0), spark(series('YES'), COL.YES)),
+    kp('Needs review', COL.REVIEW, c.REVIEW || 0, delta(c.REVIEW || 0, pc ? pc.REVIEW || 0 : null, true), 'tool ' + (tc.REVIEW || 0), spark(series('REVIEW'), COL.REVIEW)),
+    kp('Implemented as RFC', COL.NO, c.NO || 0, delta(c.NO || 0, pc ? pc.NO || 0 : null, false), pct(c.NO || 0, s.rules) + '% of rules', spark(series('NO'), COL.NO)),
+    kp('Pending approval', null, d.pending, null, d.pending ? 'waiting for a reviewer' : 'all clear', null));
+  const status = s.status || '';
+  const sevCls = status === 'PASS' ? 'NO' : (status === 'ATTENTION REQUIRED' ? 'YES' : 'REVIEW');
+  const acc = d.qa.accuracy;
+  const hero = el('div', { class: 'hero' },
+    acc === null ? el('div', { class: 'ic-wrap' }, ic('flask')) : ring(acc),
+    el('div', {}, el('h2', {}, 'Latest run: ', el('span', { text: L.label || L.id }), ' ', pill(sevCls, true)),
+      el('p', { text: 'Report ' + (L.report_date || '-') + ' · run by ' + L.created_by + ' · ' + (acc === null ? 'QA accuracy not measured yet: check the QA sample to measure it' : 'QA-measured accuracy ' + acc + '% (' + d.qa.correct + ' correct / ' + d.qa.wrong + ' wrong)') })),
+    el('div', { class: 'sp' }),
+    el('a', { class: 'btn', href: '#/run/' + L.id + '/qa' }, ic('flask'), 'QA sample'),
+    el('a', { class: 'btn pri', href: '#/run/' + L.id }, 'Open review queue', ic('arrow')));
+  // verdict donut
+  const parts = [['PIR issue', c.YES || 0, COL.YES], ['Review', c.REVIEW || 0, COL.REVIEW], ['Implemented', c.NO || 0, COL.NO], ['N/A', c['N/A'] || 0, COL.NA]];
+  const dn = el('div', { class: 'donut' }, donut(parts, String(s.rules || 0), 'rules'),
+    el('div', { class: 'legend' }, parts.map(p => { const i = el('i'); i.style.background = p[2]; return el('div', {}, i, el('span', { text: p[0] }), el('b', { text: p[1] }), el('span', { class: 'muted small', text: pct(p[1], s.rules) + '%' })); })));
+  // trend bars
+  const max = Math.max(1, ...trend.map(t => t.rules || 0));
+  const bars = el('div', { class: 'bars' }, trend.map(t => {
+    const b = el('div', { class: 'bar', title: (t.date || t.id) + ': PIR issue ' + (t.counts.YES || 0) + ', review ' + (t.counts.REVIEW || 0) + ', implemented ' + (t.counts.NO || 0), onclick: () => location.hash = '#/run/' + t.id });
+    [['NO', COL.NO], ['REVIEW', COL.REVIEW], ['YES', COL.YES]].forEach(([st, col]) => { const sp = el('span'); sp.style.height = (170 * (t.counts[st] || 0) / max) + 'px'; sp.style.background = col; b.appendChild(sp); });
+    return b;
+  }));
+  const axis = el('div', { class: 'axis' }, trend.map(t => el('span', { text: (t.date || '').slice(5) || '·' })));
+  // firewall breakdown
+  const tabs = d.by_tab || [];
+  const fw = tabs.length ? el('div', { class: 'tw' }, el('table', {},
+    el('thead', {}, el('tr', {}, ['Firewall', 'Rules', 'Mix', 'PIR', 'Review', 'Risky'].map(h => el('th', { text: h })))),
+    el('tbody', {}, tabs.map(t => el('tr', { class: 'click', onclick: () => location.hash = '#/run/' + L.id + '/all' },
+      el('td', { text: t.tab }), el('td', { class: 'num', text: t.total }),
+      el('td', {}, stackBar([['PIR issue', t.YES, COL.YES], ['Review', t.REVIEW, COL.REVIEW], ['Implemented', t.NO, COL.NO], ['N/A', t.NA, COL.NA]])),
+      el('td', { class: 'num' }, t.YES ? chip('s-YES nodot', String(t.YES)) : '0'), el('td', { class: 'num', text: t.REVIEW }),
+      el('td', { class: 'num' }, t.risky ? chip('s-YES nodot', String(t.risky)) : el('span', { class: 'muted', text: '0' }))))))) : el('div', { class: 'muted', text: 'No firewall data.' });
+  // attention
+  const att = (d.attention || []).length ? el('div', {}, d.attention.map(a => el('div', { class: 'attn', onclick: () => { location.hash = '#/run/' + L.id + '/queue'; setTimeout(() => openRule(L.id, a.uid), 300); } },
+    pill(a.status), el('div', { class: 't' }, el('b', { text: a.name }), el('div', { text: a.tab + ' · ' + a.detail })),
+    a.risky_ports && a.risky_ports.length ? el('span', { class: 'tag risk', text: a.risky_ports.join(' ') }) : null)))
+    : el('div', { class: 'empty' }, ic('check'), el('div', { text: 'Nothing needs attention. Every rule matches its RFC.' }));
+  // confidence + reasons
+  const cc = d.confidence || {}, ctot = (cc.High || 0) + (cc.Medium || 0) + (cc.Low || 0);
+  const confBox = el('div', {}, [['High', 'var(--c-no)', 'every value read exactly'], ['Medium', 'var(--c-rev)', 'something assumed'], ['Low', 'var(--c-yes)', 'something unreadable']].map(([k, col, why]) => {
+    const sp = el('span'); sp.style.width = pct(cc[k] || 0, ctot) + '%'; sp.style.background = col;
+    return el('div', { class: 'hbar' }, el('div', {}, el('b', { text: k }), el('span', { class: 'muted small', text: '  ' + why })), el('div', { class: 't' }, sp), el('div', { class: 'num', text: cc[k] || 0 }));
+  }));
+  const rs = d.reasons || [], rmax = Math.max(1, ...rs.map(r => r[1]));
+  const reasons = rs.length ? rs.map(([n, v]) => { const sp = el('span'); sp.style.width = (100 * v / rmax) + '%'; return el('div', { class: 'hbar' }, el('div', { text: n }), el('div', { class: 't' }, sp), el('div', { class: 'num', text: v })); })
+    : el('div', { class: 'muted', text: 'No approved overrides yet.' });
+  const card = (title, sub, body, right) => el('div', { class: 'card' }, el('div', { class: 'hd' }, el('h2', { text: title }), sub ? el('span', { class: 'sub', text: sub }) : null, el('span', { class: 'sp' }), right || null), body);
+  shell('Dashboard', 'dashboard', [
+    pageHead(hello, 'Here is where your firewall changes stand.', can('analyst') ? el('a', { class: 'btn pri', href: '#/new' }, ic('plus'), 'New audit') : null),
+    hero, kpis,
+    el('div', { class: 'grid g32' },
+      card('Needs attention', 'highest risk first', att, el('a', { class: 'btn sm ghost', href: '#/run/' + L.id }, 'Review queue', ic('arrow'))),
+      card('Final verdicts', 'latest run', dn)),
+    el('div', { class: 'grid g2' },
+      card('Verdicts per run', 'last ' + trend.length + ' runs · click a bar to open', el('div', {}, bars, axis)),
+      card('By firewall', 'latest run', fw)),
+    el('div', { class: 'grid g2' },
+      card('Confidence', 'how sure the tool is', confBox),
+      card('False-positive causes', d.fp_rate === null ? '' : d.fp_rate + '% of flagged rules overridden', [reasons,
+        el('p', { class: 'muted small', text: 'Frequent causes show where the RFC reader or object resolution should be improved next.' })]))]);
+}
+
+/* ---------- new audit / upload ---------- */
+async function viewNew(rid) {
+  let meta = rid ? await api('GET', 'runs/' + rid) : null;
+  const label = el('input', { type: 'text', placeholder: 'e.g. Daily audit 08-Nov', value: meta ? meta.label : '' });
+  const rdate = el('input', { type: 'date', value: meta && meta.report_date ? meta.report_date : '' });
+  const err = el('div', { class: 'hidden' });
+  async function ensureRun() {
+    if (meta) return meta;
+    meta = await api('POST', 'runs', { label: label.value });
+    history.replaceState(null, '', '#/new/' + meta.id);
+    return meta;
+  }
+  function zone(kind, icon, title, hint, required, folder) {
+    const list = el('ul', { class: 'flist' });
+    const inp = el('input', { type: 'file', multiple: true, class: 'hidden', accept: '.xlsx,.xlsm,.csv' });
+    const dinp = folder ? el('input', { type: 'file', class: 'hidden', webkitdirectory: true, multiple: true }) : null;
+    const existing = (meta && meta.files && meta.files[kind]) || [];
+    existing.forEach(f => list.appendChild(fileRow(kind, f.name, f.size, 'ok')));
+    function fileRow(k, name, size, st) {
+      const s = el('span', { class: 'st-' + st }, ic(st === 'ok' ? 'check' : (st === 'up' ? 'upload' : 'alert')));
+      const li = el('li', {}, s, el('span', { class: 'nm', text: name }), el('span', { class: 'muted', text: size ? fmtSize(size) : '' }),
+        el('button', { class: 'iconbtn', title: 'Remove', onclick: async () => {
+          try { await api('DELETE', 'runs/' + meta.id + '/file?kind=' + k + '&name=' + encodeURIComponent(name)); li.remove(); } catch (e) { toast(e.message, true); }
+        } }, ic('x')));
+      li._st = s; return li;
+    }
+    function setSt(li, st) { clear(li._st).appendChild(ic(st === 'ok' ? 'check' : 'alert')); li._st.className = 'st-' + st; }
+    async function send(files) {
+      const m = await ensureRun();
+      for (const f of files) {
+        const rel = f.webkitRelativePath || '';
+        const parts = rel.split('/');
+        const sub = parts.length > 2 ? parts[parts.length - 2] : '';
+        const li = fileRow(kind, (sub ? sub + '/' : '') + f.name, f.size, 'up');
+        list.appendChild(li);
+        try {
+          await api('POST', 'runs/' + m.id + '/upload?kind=' + kind + '&name=' + encodeURIComponent(f.name) + (sub ? '&folder=' + encodeURIComponent(sub) : ''), undefined, f);
+          setSt(li, 'ok');
+        } catch (e) { setSt(li, 'err'); li.title = e.message; li.appendChild(el('span', { class: 'st-err small', text: e.message })); }
+      }
+    }
+    const filter = fs => Array.from(fs).filter(f => !f.name.startsWith('~$') && !f.name.startsWith('.'));
+    inp.addEventListener('change', () => send(filter(inp.files)));
+    if (dinp) dinp.addEventListener('change', () => send(filter(dinp.files)));
+    const z = el('div', { class: 'drop' },
+      el('div', { class: 'ic-wrap' }, ic(icon)),
+      el('h3', {}, title, required ? el('span', { class: 'req', text: 'REQUIRED' }) : null),
+      el('div', { class: 'muted small', text: hint }),
+      el('div', { class: 'row center' }, el('button', { class: 'btn sm', onclick: () => inp.click() }, ic('file'), 'Choose files'),
+        dinp ? el('button', { class: 'btn sm', onclick: () => dinp.click() }, ic('folder'), 'Choose folder') : null),
+      el('div', { class: 'muted small', text: 'or drag and drop here' }),
+      inp, dinp, list);
+    const r = z.querySelector('.row'); r.style.justifyContent = 'center'; r.style.margin = '12px 0 4px';
+    z.addEventListener('dragover', e => { e.preventDefault(); z.classList.add('over'); });
+    z.addEventListener('dragleave', () => z.classList.remove('over'));
+    z.addEventListener('drop', e => { e.preventDefault(); z.classList.remove('over'); send(filter(e.dataTransfer.files)); });
+    return z;
+  }
+  const startBtn = el('button', { class: 'btn pri', onclick: async () => {
+    try {
+      const m = await ensureRun();
+      await api('POST', 'runs/' + m.id + '/start', { report_date: rdate.value });
+      location.hash = '#/run/' + m.id;
+    } catch (e) { err.className = 'callout err'; err.textContent = e.message; }
+  } }, ic('play'), 'Run audit');
+  const step = (n, t) => el('div', { class: 'row' }, el('span', { class: 'chip nodot s-running', text: n }), el('b', { text: t }));
+  shell(meta ? 'Audit inputs' : 'New audit', 'new', [
+    pageHead(meta ? 'Audit inputs' : 'New audit', 'Three steps: name it, add the files, run. Files are stored ' + (S.me.local ? 'on this PC only.' : 'on this server only.')),
+    el('div', { class: 'card' }, step('1', 'Name the audit'),
+      el('div', { class: 'row' },
+        el('div', {}, el('label', { class: 'f', text: 'Label (optional)' }), label),
+        el('div', {}, el('label', { class: 'f', text: 'Report date (blank = from the AlgoSec file names)' }), rdate))),
+    el('div', { class: 'card' }, step('2', 'Add the files'), el('div', { class: 'grid g3' },
+      zone('algosec', 'layers', 'AlgoSec change reports', 'Changes Summary .xlsx files, one per firewall', true, false),
+      zone('rfc', 'file', 'RFC port sheets', 'RFC_<number>.xlsx. Merged cells and multi-sheet files are fine. A folder of sub-folders per RFC also works.', false, true),
+      zone('smax', 'runs', 'SMAX export', 'Optional .xlsx/.csv for title, owner and expiry', false, false))),
+    el('div', { class: 'card' }, step('3', 'Run'), err,
+      el('div', { class: 'row' }, startBtn, el('span', { class: 'muted small', text: 'Approved reviewer overrides are applied automatically. You can re-run with the same inputs at any time.' })))]);
+}
+
+/* ---------- runs ---------- */
+async function viewRuns() {
+  const runs = await api('GET', 'runs');
+  const rows = runs.map(r => {
+    const s = r.summary || { counts: {}, overrides: {} };
+    const c = s.counts || null;
+    return el('tr', { class: 'click', onclick: () => location.hash = r.status === 'draft' ? '#/new/' + r.id : '#/run/' + r.id },
+      el('td', {}, el('b', { text: r.label || r.id }), el('div', { class: 'muted small mono', text: r.id })),
+      el('td', { text: r.report_date || '' }), el('td', { text: r.created_by }),
+      el('td', {}, chip('s-' + r.status, r.status)),
+      el('td', { class: 'num', text: s.rules === undefined ? '' : s.rules }),
+      el('td', {}, c ? stackBar([['PIR issue', c.YES || 0, COL.YES], ['Review', c.REVIEW || 0, COL.REVIEW], ['Implemented', c.NO || 0, COL.NO], ['N/A', c['N/A'] || 0, COL.NA]]) : ''),
+      el('td', { class: 'num' }, c && c.YES ? chip('s-YES nodot', String(c.YES)) : (c ? '0' : '')),
+      el('td', { class: 'num', text: c ? (c.REVIEW || 0) : '' }),
+      el('td', { class: 'num', text: (s.overrides && s.overrides.applied) || '' }), el('td', { class: 'num', text: 'v' + (r.versions || 0) }));
+  });
+  shell('Audit runs', 'runs', [
+    pageHead('Audit runs', runs.length + ' run(s). Open one to review its rules.', can('analyst') ? el('a', { class: 'btn pri', href: '#/new' }, ic('plus'), 'New audit') : null),
+    el('div', { class: 'tw' }, el('table', {},
+      el('thead', {}, el('tr', {}, ['Run', 'Report date', 'By', 'Status', 'Rules', 'Mix', 'PIR', 'Review', 'Overrides', 'Ver.'].map(h => el('th', { text: h })))),
+      el('tbody', {}, rows.length ? rows : el('tr', {}, el('td', { colspan: 10 }, el('div', { class: 'empty', text: 'No runs yet.' }))))))]);
+}
+
+/* ---------- run view ---------- */
+async function viewRun(rid, tab) {
+  const meta = await api('GET', 'runs/' + rid);
+  if (meta.status === 'running' || meta.running) return runProgress(rid, meta);
+  if (meta.status === 'draft') { location.hash = '#/new/' + rid; return; }
+  if (meta.status === 'failed') {
+    return shell('Run failed', 'runs', [pageHead('Run failed', meta.label || rid),
+      el('div', { class: 'callout err' }, ic('alert'), el('span', { text: meta.error || 'Failed' })),
+      el('div', { class: 'card' }, el('div', { class: 'hd' }, el('h2', { text: 'Log' })), el('div', { class: 'log', text: (meta.log || []).join('\n') })),
+      can('analyst') ? el('a', { class: 'btn', href: '#/new/' + rid }, ic('refresh'), 'Fix inputs and run again') : null], null, ['Audit runs', '#/runs']);
+  }
+  const res = await api('GET', 'runs/' + rid + '/results');
+  S.cache[rid] = res;
+  const ovs = (await api('GET', 'overrides')).overrides;
+  pendingCount = ovs.filter(o => o.state === 'proposed').length;
+  const fps = new Set(res.rules.map(r => r.fingerprint));
+  const appliedIds = new Set(res.rules.filter(r => r.override).map(r => r.override.id));
+  const newer = ovs.filter(o => o.state === 'approved' && fps.has(o.fingerprint) && !appliedIds.has(o.id));
+  const revokedApplied = ovs.filter(o => appliedIds.has(o.id) && o.state !== 'approved');
+  const qaSet = new Set(res.qa_sample.map(String));
+  const queue = res.rules.filter(r => r.status === 'YES' || r.status === 'REVIEW' || r.tool_status !== r.status || r.confidence === 'Low' || r.override_history.some(o => o.state === 'proposed'));
+  const tabs = [['queue', 'Review queue', queue.length], ['all', 'All rules', res.rules.length], ['qa', 'QA sample', res.qa_sample.length],
+    ['rfc', 'RFC read check', res.rfc_sheets.length + res.sheet_problems.length], ['warn', 'Warnings', res.warnings.length], ['files', 'Reports & evidence', (res.outputs || []).length]];
+  const actions = el('div', { class: 'row' },
+    can('analyst') ? el('button', { class: 'btn', title: 'Run again with the same inputs and the current approved overrides', onclick: async () => {
+      try { await api('POST', 'runs/' + rid + '/start', {}); location.hash = '#/run/' + rid; route(); } catch (e) { toast(e.message, true); }
+    } }, ic('refresh'), 'Re-run final report') : null,
+    el('a', { class: 'btn', href: '/api/runs/' + rid + '/evidence' }, ic('dl'), 'Evidence pack'));
+  const c = res.counts, tc = res.tool_counts;
+  const stat = (st, n, t) => el('div', { class: 'vbox' }, el('div', { class: 'l', text: ST_LABEL[st] }), el('div', { class: 'row' }, el('b', { text: n || 0 }), t !== undefined && t !== n ? el('span', { class: 'muted small', text: 'tool ' + (t || 0) }) : null));
+  const head = el('div', { class: 'card' },
+    el('div', { class: 'row' },
+      el('div', {}, el('div', { class: 'muted small', text: 'Report ' + res.report_date + ' · version ' + res.version + ' · ' + res.run_time + ' · by ' + res.operator }),
+        el('h2', { class: 'big', text: meta.label || rid })),
+      el('span', { class: 'sp' }),
+      stat('YES', c.YES, tc.YES), stat('REVIEW', c.REVIEW, tc.REVIEW), stat('NO', c.NO, tc.NO),
+      el('div', { class: 'vbox' }, el('div', { class: 'l', text: 'Overrides' }), el('div', { class: 'row' }, el('b', { text: res.overrides.applied }), el('span', { class: 'muted small', text: res.overrides.pending + ' pending' })))),
+    (newer.length || revokedApplied.length) ? el('div', { class: 'callout warn' }, ic('alert'), el('span', { text: (newer.length ? newer.length + ' override(s) were approved after this version. ' : '') +
+      (revokedApplied.length ? revokedApplied.length + ' applied override(s) were revoked. ' : '') + 'Click "Re-run final report" to produce an up-to-date final report.' })) : null);
+  const body = el('div');
+  shell(meta.label || rid, 'runs', [head,
+    el('div', { class: 'toolbar' }, el('div', { class: 'seg' }, tabs.map(t => el('a', { href: '#/run/' + rid + '/' + t[0], class: tab === t[0] ? 'on' : '' }, t[1], el('span', { class: 'n', text: t[2] }))))),
+    body], actions, ['Audit runs', '#/runs']);
+  S.nav = null;
+  if (tab === 'queue' || tab === 'all' || tab === 'qa') {
+    const src = tab === 'queue' ? queue : (tab === 'qa' ? res.rules.filter(r => qaSet.has(String(r.uid))) : res.rules);
+    if (tab === 'qa') body.appendChild(el('div', { class: 'callout info' }, ic('flask'), el('span', { text: 'A random ' + res.qa_sample.length + ' rule(s) the tool marked as implemented (NO). Open each one, check it against the RFC and mark it correct or wrong. This measures the tool\'s real accuracy, including missed issues.' })));
+    if (tab === 'queue' && !queue.length) body.appendChild(el('div', { class: 'card' }, el('div', { class: 'empty' }, ic('check'), el('h2', { text: 'Queue is empty' }), el('div', { text: 'Every rule was implemented as approved. Check the QA sample to confirm.' }))));
+    else ruleTable(body, rid, res, src, qaSet);
+  } else if (tab === 'rfc') {
+    body.appendChild(rfcCheck(res));
+  } else if (tab === 'warn') {
+    body.appendChild(el('div', { class: 'tw' }, el('table', {}, el('thead', {}, el('tr', {}, el('th', { text: 'Severity' }), el('th', { text: 'Message' }))),
+      el('tbody', {}, res.warnings.length ? res.warnings.map(w => el('tr', {}, el('td', {}, chip(w[0] === 'ERROR' ? 's-YES' : (w[0] === 'WARN' ? 's-REVIEW' : 's-NA'), w[0])), el('td', { class: 'wrap', text: w[1] })))
+        : el('tr', {}, el('td', { colspan: 2 }, el('div', { class: 'empty', text: 'No warnings.' })))))));
+  } else if (tab === 'files') {
+    body.appendChild(el('div', { class: 'grid g2' },
+      el('div', { class: 'card' }, el('div', { class: 'hd' }, el('h2', { text: 'Reports' })),
+        (res.outputs || []).map(o => el('a', { class: 'attn', href: '/api/runs/' + rid + '/download?path=' + encodeURIComponent(o) }, ic('file'), el('div', { class: 't' }, el('b', { text: o.split('/').pop() })), ic('dl')))),
+      el('div', { class: 'card' }, el('div', { class: 'hd' }, el('h2', { text: 'Evidence pack' })),
+        el('p', { class: 'muted', text: 'One ZIP with the reports, every verdict with its explanation, the run log, QA checks, an overrides snapshot, this run\'s audit trail and SHA-256 checksums of every file.' }),
+        el('a', { class: 'btn pri', href: '/api/runs/' + rid + '/evidence' }, ic('dl'), 'Download evidence pack'))),
+      el('div', { class: 'card' }, el('div', { class: 'hd' }, el('h2', { text: 'Input chain of custody' }), el('span', { class: 'sub', text: 'SHA-256 of every input file' })),
+        el('div', { class: 'tw' }, el('table', {}, el('thead', {}, el('tr', {}, ['Role', 'File', 'SHA-256', 'Size'].map(h => el('th', { text: h })))),
+          el('tbody', {}, (res.input_custody || []).map(cu => el('tr', {}, el('td', { text: cu.role }), el('td', { text: cu.name }), el('td', { class: 'mono', text: (cu.sha256 || '').slice(0, 24) + '…', title: cu.sha256 }), el('td', { class: 'num', text: cu.size_bytes ? fmtSize(cu.size_bytes) : '' }))))))));
+  }
+}
+function runProgress(rid, meta) {
+  const log = el('div', { class: 'log', text: (meta.log || []).join('\n') || 'Starting...' });
+  shell('Audit running', 'runs', [pageHead('Running audit', meta.label || rid),
+    el('div', { class: 'card' }, el('div', { class: 'progress' }, el('span')), log)], null, ['Audit runs', '#/runs']);
+  const tick = async () => {
+    try {
+      const m = await api('GET', 'runs/' + rid);
+      log.textContent = (m.log || []).join('\n'); log.scrollTop = log.scrollHeight;
+      if (m.status === 'running' || m.running) S.poll = setTimeout(tick, 1200); else route();
+    } catch (e) { }
+  };
+  S.poll = setTimeout(tick, 800);
+}
+function ruleTable(body, rid, res, rules, qaSet) {
+  const tabsSet = Array.from(new Set(res.rules.map(r => r.tab)));
+  const q = el('input', { type: 'text', placeholder: 'Search rule, RFC, IP, port, detail…   ( / )' });
+  const sel = (opts, lbl) => el('select', { title: lbl }, opts.map(v => el('option', { value: v[0], text: v[1] })));
+  const fs = sel([['', 'Final: any'], ['YES', 'Final: YES'], ['REVIEW', 'Final: REVIEW'], ['NO', 'Final: NO'], ['N/A', 'Final: N/A']], 'Final verdict');
+  const ft = sel([['', 'Tool: any'], ['YES', 'Tool: YES'], ['REVIEW', 'Tool: REVIEW'], ['NO', 'Tool: NO'], ['N/A', 'Tool: N/A']], 'Tool verdict');
+  const fc = sel([['', 'Confidence: any'], ['High', 'High'], ['Medium', 'Medium'], ['Low', 'Low']], 'Confidence');
+  const ftab = sel([['', 'All firewalls']].concat(tabsSet.map(t => [t, t])), 'Firewall');
+  const fx = sel([['', 'Any'], ['risky', 'Risky only'], ['ov', 'Overridden'], ['diff', 'Tool ≠ final'], ['pend', 'Pending approval']], 'More');
+  const cnt = el('span', { class: 'muted small' });
+  const tbody = el('tbody');
+  const pane = el('div', { class: 'pane' });
+  let limit = 300, shown = [];
+  const more = el('button', { class: 'btn sm hidden', text: 'Show more', onclick: () => { limit += 500; draw(); } });
+  function pick(uid, scroll) {
+    S.sel = String(uid);
+    tbody.querySelectorAll('tr').forEach(tr => tr.classList.toggle('sel', tr._uid === S.sel));
+    const wide = getComputedStyle(pane).display !== 'none';
+    if (wide) { clear(pane).appendChild(ruleDetail(rid, uid, () => route(true))); pane.scrollTop = 0; }
+    else openRule(rid, uid);
+    if (scroll) { const tr = Array.from(tbody.children).find(t => t._uid === S.sel); if (tr) tr.scrollIntoView({ block: 'nearest' }); }
+  }
+  S.nav = (dir) => {
+    if (!shown.length) return;
+    let i = shown.findIndex(r => String(r.uid) === S.sel);
+    i = Math.max(0, Math.min(shown.length - 1, i + dir));
+    pick(shown[i].uid, true);
+  };
+  function draw() {
+    const s = q.value.trim().toLowerCase();
+    shown = rules.filter(r =>
+      (!fs.value || r.status === fs.value) && (!ft.value || r.tool_status === ft.value) && (!fc.value || r.confidence === fc.value) &&
+      (!ftab.value || r.tab === ftab.value) &&
+      (!fx.value || (fx.value === 'risky' && r.risky) || (fx.value === 'ov' && r.override) || (fx.value === 'diff' && r.tool_status !== r.status) ||
+        (fx.value === 'pend' && r.override_history.some(o => o.state === 'proposed'))) &&
+      (!s || [r.name, r.rfcs.join(' '), r.src, r.dst, r.ports, r.services, r.detail, r.tab, r.asset_owner].join(' ').toLowerCase().indexOf(s) >= 0));
+    clear(tbody);
+    shown.slice(0, limit).forEach(r => {
+      const pend = r.override_history.some(o => o.state === 'proposed');
+      const qa = res.qa[String(r.uid)];
+      const tr = el('tr', { class: 'click' + (String(r.uid) === S.sel ? ' sel' : ''), onclick: () => pick(r.uid) },
+        el('td', {}, el('div', { class: 'row' }, pill(r.status), r.tool_status !== r.status ? el('span', { class: 'muted small', title: 'Tool verdict', text: 'was ' + r.tool_status }) : null,
+          pend ? chip('s-proposed nodot', 'pending', 'Override waiting for approval') : null)),
+        el('td', {}, conf(r.confidence)),
+        el('td', {}, el('div', { class: 'trunc-b', text: r.name, title: r.name }), el('div', { class: 'muted small', text: r.tab + ' · row ' + r.tab_row })),
+        el('td', { class: 'mono', text: r.rfcs.join(', ') }),
+        el('td', { class: 'trunc mono', text: r.src, title: r.src }), el('td', { class: 'trunc mono', text: r.dst, title: r.dst }),
+        el('td', { class: 'trunc mono', text: r.ports || r.services }),
+        el('td', {}, r.risky ? el('span', { class: 'tag risk', text: r.risky_ports.join(' ') }) : '',
+          qaSet.has(String(r.uid)) ? chip(qa ? (qa.verdict === 'correct' ? 's-NO nodot' : 's-YES nodot') : 's-proposed nodot', qa ? 'QA ' + qa.verdict : 'QA') : null));
+      tr._uid = String(r.uid);
+      tbody.appendChild(tr);
+    });
+    cnt.textContent = Math.min(limit, shown.length) + ' of ' + shown.length + ' rule(s) · j/k to move';
+    more.className = shown.length > limit ? 'btn sm' : 'btn sm hidden';
+  }
+  [q, fs, ft, fc, ftab, fx].forEach(x => x.addEventListener(x === q ? 'input' : 'change', draw));
+  const csv = el('button', { class: 'btn sm', onclick: () => {
+    const head = ['Final', 'Tool', 'Confidence', 'Tab', 'Row', 'Rule', 'RFC', 'Source', 'Destination', 'Ports', 'Risky', 'Detail', 'Override reason'];
+    const esc = v => { v = String(v === null || v === undefined ? '' : v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
+    const lines = [head.map(esc).join(',')].concat(rules.map(r => [r.status, r.tool_status, r.confidence, r.tab, r.tab_row, r.name, r.rfcs.join(' '), r.src, r.dst, r.ports, r.risky_ports.join(' '), r.detail, r.override ? r.override.reason : ''].map(esc).join(',')));
+    const a = el('a', { href: URL.createObjectURL(new Blob([lines.join('\r\n')], { type: 'text/csv' })), download: 'PolicyPulse_' + rid + '.csv' });
+    document.body.appendChild(a); a.click(); a.remove();
+  } }, ic('dl'), 'CSV');
+  const qbox = el('div', { class: 'q' }, ic('search'), q);
+  pane.appendChild(el('div', { class: 'card' }, el('div', { class: 'empty' }, ic('arrow'), el('div', { text: 'Select a rule to see the verdict, the step-by-step reasoning and the RFC evidence.' }))));
+  body.append(el('div', { class: 'toolbar' }, qbox, fs, ft, fc, ftab, fx, csv, cnt),
+    el('div', { class: 'split' },
+      el('div', {}, el('div', { class: 'tw' }, el('table', {}, el('thead', {}, el('tr', {}, ['Verdict', 'Conf.', 'Rule', 'RFC', 'Source', 'Destination', 'Ports', ''].map(h => el('th', { text: h })))), tbody)), more),
+      pane));
+  draw();
+  if (S.sel && rules.some(r => String(r.uid) === S.sel) && getComputedStyle(pane).display !== 'none') pick(S.sel);
+}
+function rfcCheck(res) {
+  const wrap = el('div');
+  if (res.sheet_problems.length) wrap.appendChild(el('div', { class: 'card' }, el('div', { class: 'hd' }, ic('alert'), el('h2', { text: 'RFC files that could not be read' })),
+    el('p', { class: 'muted', text: 'Rules that cite these RFCs are REVIEW. If a layout is new, add an rfc.templates entry in the config or send a sample to the tool owner.' }),
+    el('div', { class: 'tw' }, el('table', {}, el('thead', {}, el('tr', {}, el('th', { text: 'File' }), el('th', { text: 'Problem' }))),
+      el('tbody', {}, res.sheet_problems.map(p => el('tr', {}, el('td', { text: p[0] }), el('td', { class: 'wrap', text: p[1] }))))))));
+  wrap.appendChild(el('div', { class: 'card' }, el('div', { class: 'hd' }, el('h2', { text: 'What was read from each RFC' }), el('span', { class: 'sub', text: 'check that the layout and line count look right' })),
+    el('div', { class: 'tw' }, el('table', {}, el('thead', {}, el('tr', {}, ['RFC', 'File', 'Sheets read', 'Layout found', 'Lines', 'Warnings'].map(h => el('th', { text: h })))),
+      el('tbody', {}, res.rfc_sheets.map(s => el('tr', {}, el('td', { class: 'mono', text: 'RFC' + s.rfc }), el('td', { text: s.file }), el('td', { text: (s.sheets || []).join(', ') }),
+        el('td', { class: 'small', text: (s.layouts || []).map(l => l[1]).join(', ') }), el('td', { class: 'num', text: s.lines }),
+        el('td', { class: 'wrap small' }, s.warnings.length ? s.warnings.map(w => el('div', { text: '• ' + w })) : el('span', { class: 'muted', text: 'none' })))))))));
+  return wrap;
+}
+
+/* ---------- rule detail (pane or drawer) ---------- */
+let closeDrawerFn = null;
+function closeDrawer() { if (closeDrawerFn) { const f = closeDrawerFn; closeDrawerFn = null; f(); } }
+function openRule(rid, uid) {
+  if (!S.cache[rid]) return;
+  closeDrawer();
+  S.sel = String(uid);
+  let closer = null;
+  closer = overlay(close => el('div', {}, el('div', { class: 'row' }, el('span', { class: 'sp' }), el('button', { class: 'btn sm', onclick: close }, ic('x'), 'Close')),
+    ruleDetail(rid, uid, () => { route(true).then(() => openRule(rid, uid)); })), 'drawer', () => { closeDrawerFn = null; });
+  closeDrawerFn = closer;
+}
+function ruleDetail(rid, uid, after) {
+  const res = S.cache[rid];
+  const r = res.rules.find(x => String(x.uid) === String(uid));
+  if (!r) return el('div', { class: 'muted', text: 'Rule not found.' });
+  const kv = (k, v, cls) => [el('div', { class: 'k', text: k }), el('div', { class: 'v ' + (cls || ''), text: v === undefined || v === null || v === '' ? '-' : String(v) })];
+  const na = r.not_approved;
+  const ev = r.evidence;
+  const evTable = ev.length ? el('div', { class: 'tw' }, el('table', {},
+    el('thead', {}, el('tr', {}, ['RFC / Sr', 'Sheet / row', 'Source (RFC)', 'Destination (RFC)', 'Port (RFC)', 'Direction / justification'].map(h => el('th', { text: h })))),
+    el('tbody', {}, ev.map(l => el('tr', { class: l.used ? 'used' : '' },
+      el('td', { class: 'mono', text: 'RFC' + l.rfc + ' Sr ' + l.sr }), el('td', { class: 'small', text: l.sheet + ' r' + l.row }),
+      el('td', { class: 'wrap mono ' + (l.src_hit ? 'hit' : 'miss'), text: l.src }), el('td', { class: 'wrap mono ' + (l.dst_hit ? 'hit' : 'miss'), text: l.dst }),
+      el('td', { class: 'wrap mono ' + (l.port_hit ? 'hit' : 'miss'), text: l.port + (l.ports && l.ports !== l.port ? ' (' + l.ports + ')' : '') }),
+      el('td', { class: 'wrap small', text: [l.direction, l.justification].filter(Boolean).join(' · ') }))))))
+    : el('div', { class: 'muted', text: r.rfcs.length ? 'No RFC port sheet lines available for this rule.' : 'No RFC number in the rule.' });
+  const hist = r.override_history.length ? el('div', { class: 'tw' }, el('table', {}, el('thead', {}, el('tr', {}, ['State', 'Final', 'Reason / comment', 'By', 'Decision', ''].map(h => el('th', { text: h })))),
+    el('tbody', {}, r.override_history.map(o => el('tr', {},
+      el('td', {}, chip('s-' + o.state, o.state)), el('td', {}, pill(o.final_status)),
+      el('td', { class: 'wrap' }, el('b', { text: o.reason }), o.comment ? el('div', { class: 'small', text: o.comment }) : null, o.expires ? el('div', { class: 'small muted', text: 'expires ' + o.expires }) : null, o.mode ? el('div', { class: 'small muted', text: o.mode }) : null),
+      el('td', { class: 'small', text: o.by + ' · ' + o.at }), el('td', { class: 'small', text: o.approved_by || (o.closed_by ? o.state + ' by ' + o.closed_by : '') }),
+      el('td', {}, ovActions(o, after))))))) : el('div', { class: 'muted', text: 'No overrides for this rule.' });
+  const form = can('analyst') ? overrideForm(rid, r, after) : null;
+  const qa = (res.qa_sample || []).map(String).indexOf(String(r.uid)) >= 0 && can('analyst') ? qaBox(rid, r, res, after) : null;
+  const sec = (title, ...kids) => el('div', { class: 'card' }, el('div', { class: 'hd' }, el('h2', { text: title })), kids);
+  return el('div', { class: 'detail' },
+    el('div', { class: 'dhead' },
+      el('div', { class: 'meta', text: r.tab + ' · row ' + r.tab_row + ' · ' + r.firewall + ' · ' + r.change_type }),
+      el('h2', { text: r.name }),
+      el('div', { class: 'vflow' },
+        el('div', { class: 'vbox' }, el('div', { class: 'l', text: 'Tool verdict' }), pill(r.tool_status, true)),
+        ic('arrow', 'muted'),
+        el('div', { class: 'vbox' }, el('div', { class: 'l', text: 'Final verdict' }), pill(r.status, true)),
+        el('div', { class: 'vbox' }, el('div', { class: 'l', text: 'Confidence' }), conf(r.confidence)),
+        r.risky ? el('div', { class: 'vbox' }, el('div', { class: 'l', text: 'Risky ports' }), el('span', { class: 'tag risk', text: r.risky_ports.join(' ') })) : null),
+      r.confidence_why ? el('div', { class: 'muted small', text: r.confidence_why }) : null),
+    sec('Why: step by step',
+      el('ul', { class: 'steps' }, r.explain.map(s => el('li', { class: s[1] }, el('span', { class: 'i', text: s[1] === 'PASS' ? '✓' : (s[1] === 'FAIL' ? '✕' : 'i') }), el('b', { text: s[0] }), el('span', { class: 'd', text: s[2] })))),
+      el('h3', { text: 'Tool detail' }), el('div', { text: r.detail }),
+      r.notes.length ? el('div', {}, el('h3', { text: 'Notes' }), r.notes.map(n => el('div', { class: 'small', text: '• ' + n }))) : null),
+    sec('Evidence: firewall rule vs RFC',
+      el('div', { class: 'kv' }, kv('Source', r.src), kv('Destination', r.dst), kv('Services', r.services), kv('Ports', r.ports), kv('Action', r.action),
+        kv('RFC(s) cited', r.rfcs.map(x => 'RFC' + x).join(', ')), kv('RFC sheet used', r.rfc_used.map(x => 'RFC' + x).join(', ')),
+        na.src ? kv('Source NOT approved', na.src, 'bad-txt') : null, na.dst ? kv('Dest. NOT approved', na.dst, 'bad-txt') : null,
+        na.ports ? kv('Ports NOT approved', na.ports, 'bad-txt') : null, kv('Asset owner', r.asset_owner), kv('AlgoSec file', r.file + ' row ' + r.file_row)),
+      el('h3', { text: 'RFC lines: green overlaps the rule, red does not, accent edge = line used' }), evTable),
+    qa,
+    sec('Reviewer overrides', hist, form));
+}
+function ovActions(o, after) {
+  const out = [];
+  const mine = S.me && o.by && o.by.toLowerCase() === S.me.user.toLowerCase();
+  const act = async (a) => {
+    const note = a === 'approve' ? '' : (prompt('Note (optional):') || '');
+    try { await api('POST', 'overrides/' + o.id + '/' + a, { note }); toast('Override ' + a + 'd'); after && after(); } catch (e) { toast(e.message, true); }
+  };
+  if (o.state === 'proposed' && can('reviewer') && (!mine || S.me.local)) {
+    out.push(el('button', { class: 'btn ok sm', onclick: () => act('approve') }, ic('check'), 'Approve'));
+    out.push(el('button', { class: 'btn bad sm', onclick: () => act('reject') }, ic('x'), 'Reject'));
+  }
+  if ((o.state === 'approved' || o.state === 'proposed') && (mine || can('reviewer')))
+    out.push(el('button', { class: 'btn sm', text: 'Revoke', onclick: () => act('revoke') }));
+  if (o.state === 'proposed' && mine && !S.me.local) out.push(el('span', { class: 'muted small', text: 'needs another reviewer' }));
+  return el('div', { class: 'row' }, out);
+}
+function overrideForm(rid, r, after) {
+  const st = el('select', {}, S.me.statuses.map(s => el('option', { value: s, text: s })));
+  st.value = r.status === 'NO' ? 'YES' : 'NO';
+  const rs = el('select', {}, S.me.reasons.map(s => el('option', { value: s, text: s })));
+  const cm = el('textarea', { placeholder: 'Evidence: e.g. "Port 1521 approved in RFC255000111 Sr 4 (attached to change); confirmed with owner on 08-Nov."' });
+  const ex = el('input', { type: 'date' });
+  const err = el('div', { class: 'hidden' });
+  const ra = S.me.require_approval;
+  return el('div', {}, el('h3', { text: 'Correct this verdict' }),
+    el('div', { class: 'row' }, el('div', {}, el('label', { class: 'f', text: 'Final PIR ISSUE' }), st),
+      el('div', {}, el('label', { class: 'f', text: 'Reason' }), rs),
+      el('div', {}, el('label', { class: 'f', text: 'Expires (optional)' }), ex)),
+    el('label', { class: 'f', text: 'Comment / evidence (required)' }), cm, err,
+    el('div', { class: 'row' }, el('button', { class: 'btn pri', onclick: async () => {
+      try {
+        await api('POST', 'overrides', { run: rid, uid: r.uid, final_status: st.value, reason: rs.value, comment: cm.value, expires: ex.value });
+        toast(ra ? 'Submitted. Another reviewer must approve it.' : 'Saved. Re-run the final report to apply it.');
+        after && after();
+      } catch (e) { err.className = 'callout err'; err.textContent = e.message; }
+    } }, ic('check'), ra ? 'Submit for approval' : 'Save override'),
+    el('span', { class: 'muted small', text: ra ? 'Maker-checker is on: a different reviewer approves it, then "Re-run final report".' : (S.me.local ? 'Single-user mode: saved as approved by you and recorded in the audit trail.' : '') })));
+}
+function qaBox(rid, r, res, after) {
+  const cur = res.qa[String(r.uid)];
+  const cm = el('input', { type: 'text', placeholder: 'Comment (optional)', value: cur ? cur.comment : '' });
+  cm.style.flex = '1';
+  const mark = async (v) => { try { await api('POST', 'runs/' + rid + '/qa', { uid: r.uid, verdict: v, comment: cm.value }); toast('QA saved'); after && after(); } catch (e) { toast(e.message, true); } };
+  return el('div', { class: 'card' }, el('div', { class: 'hd' }, ic('flask'), el('h2', { text: 'QA check (random sample)' })),
+    el('p', { class: 'muted small', text: 'Check this rule against the RFC yourself. Is the tool verdict right?' }),
+    cur ? el('div', { class: 'callout info', text: 'Marked ' + cur.verdict + ' by ' + cur.by + ' at ' + cur.at }) : null,
+    el('div', { class: 'row' }, el('button', { class: 'btn ok', onclick: () => mark('correct') }, ic('check'), 'Verdict correct'),
+      el('button', { class: 'btn bad', onclick: () => mark('wrong') }, ic('x'), 'Verdict wrong'), cm));
+}
+
+/* ---------- overrides page ---------- */
+async function viewOverrides(state) {
+  const d = await api('GET', 'overrides');
+  const all = d.overrides.slice().reverse();
+  pendingCount = all.filter(o => o.state === 'proposed').length;
+  const list = state === 'all' ? all : all.filter(o => o.state === state);
+  const tabs = [['proposed', 'Pending approval'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['revoked', 'Revoked'], ['all', 'All']];
+  shell('Overrides', 'overrides', [
+    pageHead('Reviewer overrides', 'Corrections to tool verdicts. Each one is tied to the exact rule content: if the rule changes, the override stops applying and the rule is checked again.'),
+    el('div', { class: 'toolbar' }, el('div', { class: 'seg' }, tabs.map(t => el('a', { href: '#/overrides/' + t[0], class: state === t[0] ? 'on' : '' }, t[1], el('span', { class: 'n', text: (t[0] === 'all' ? all : all.filter(o => o.state === t[0])).length }))))),
+    el('div', { class: 'tw' }, el('table', {}, el('thead', {}, el('tr', {}, ['State', 'Rule', 'Tool → Final', 'Reason / comment', 'Proposed', 'Decision', 'Expires', ''].map(h => el('th', { text: h })))),
+      el('tbody', {}, list.length ? list.map(o => el('tr', {},
+        el('td', {}, chip('s-' + o.state, o.state)),
+        el('td', { class: 'wrap' }, o.run ? el('a', { href: '#/run/' + o.run, text: o.rule }) : o.rule, el('div', { class: 'muted small', text: o.tab || '' })),
+        el('td', {}, el('div', { class: 'row' }, o.tool_status ? pill(o.tool_status) : '', ic('arrow', 'muted'), pill(o.final_status))),
+        el('td', { class: 'wrap' }, el('b', { text: o.reason }), el('div', { class: 'small', text: o.comment || '' })),
+        el('td', { class: 'small', text: o.by + ' · ' + o.at }),
+        el('td', { class: 'small', text: o.approved_by ? 'approved by ' + o.approved_by + ' · ' + o.approved_at : (o.closed_by ? o.state + ' by ' + o.closed_by + (o.closed_note ? ': ' + o.closed_note : '') : '') }),
+        el('td', { class: 'small', text: o.expires || '' }), el('td', {}, ovActions(o, () => route(true))))) : el('tr', {}, el('td', { colspan: 8 }, el('div', { class: 'empty' }, ic('shield'), el('div', { text: 'Nothing here.' }))))))) ]);
+}
+
+/* ---------- audit trail ---------- */
+async function viewTrail() {
+  const t = await api('GET', 'trail');
+  const q = el('input', { type: 'text', placeholder: 'Filter by user, action, run…' });
+  const tb = el('tbody');
+  const draw = () => {
+    const s = q.value.toLowerCase(); clear(tb);
+    t.filter(x => !s || JSON.stringify(x).toLowerCase().indexOf(s) >= 0).slice(0, 1000).forEach(x => tb.appendChild(el('tr', {},
+      el('td', { class: 'mono small', text: x.at }), el('td', { text: x.user }), el('td', {}, el('span', { class: 'tag', text: x.action })), el('td', { class: 'mono small', text: x.ip || '' }),
+      el('td', { class: 'wrap mono small', text: JSON.stringify(x.details) }))));
+  };
+  q.addEventListener('input', draw);
+  shell('Audit trail', 'trail', [pageHead('Audit trail', 'Every sign-in, upload, run, override and approval, in an append-only file.'),
+    el('div', { class: 'toolbar' }, el('div', { class: 'q' }, ic('search'), q)),
+    el('div', { class: 'tw' }, el('table', {}, el('thead', {}, el('tr', {}, ['When', 'User', 'Action', 'IP', 'Details'].map(h => el('th', { text: h })))), tb))]);
+  draw();
+}
+
+/* ---------- users ---------- */
+async function viewUsers() {
+  const us = await api('GET', 'users');
+  const u = el('input', { type: 'text', placeholder: 'user name' });
+  const p = el('input', { type: 'password', placeholder: 'password (min 10)' });
+  const r = el('select', {}, R.map(x => el('option', { value: x, text: x })));
+  r.value = 'analyst';
+  shell('Users', 'users', [pageHead('Users', 'viewer: read only · analyst: upload, run, propose overrides, QA · reviewer: approve or reject other people\'s overrides · admin: users'),
+    el('div', { class: 'card' }, el('div', { class: 'hd' }, el('h2', { text: 'Add or update a user' })),
+      el('div', { class: 'row' }, u, p, r, el('button', { class: 'btn pri', onclick: async () => {
+        try { await api('POST', 'users', { user: u.value, password: p.value, role: r.value }); toast('Saved'); route(); } catch (e) { toast(e.message, true); }
+      } }, ic('check'), 'Save'))),
+    el('div', { class: 'tw' }, el('table', {}, el('thead', {}, el('tr', {}, ['User', 'Role', 'Created', 'Updated', ''].map(h => el('th', { text: h })))),
+      el('tbody', {}, us.map(x => el('tr', {}, el('td', {}, el('div', { class: 'row' }, el('span', { class: 'avatar sm', text: initials(x.user) }), el('b', { text: x.user }))),
+        el('td', {}, el('span', { class: 'tag', text: x.role })), el('td', { class: 'small', text: x.created }), el('td', { class: 'small', text: x.updated }),
+        el('td', {}, x.user === S.me.user ? '' : el('button', { class: 'btn sm', text: 'Remove', onclick: async () => {
+          if (!confirm('Remove ' + x.user + '?')) return;
+          try { await api('DELETE', 'users/' + encodeURIComponent(x.user)); route(); } catch (e) { toast(e.message, true); }
+        } }))))))) ]);
+}
+
+/* ---------- help ---------- */
+function viewHelp() {
+  const li = (t, d) => el('li', {}, el('b', { text: t + ' ' }), d);
+  const local = S.me.local;
+  shell('How it works', 'help', [pageHead('How it works', local ? 'You are in offline single-user mode: everything stays on this PC.' : 'You are on a shared team server.'),
+    el('div', { class: 'grid g2' },
+      el('div', { class: 'card' }, el('div', { class: 'hd' }, el('h2', { text: 'Workflow' })), el('ol', {},
+        li('New audit:', 'upload the AlgoSec change reports, the RFC port sheets and (optionally) the SMAX export, then Run.'),
+        li('Review queue:', 'every rule with a PIR issue, a REVIEW, low confidence or a pending override. Select a rule to see why.'),
+        li('Evidence:', 'the rule\'s IPs and ports next to every RFC line. Green overlaps, red does not, and anything not approved is listed in red.'),
+        li('Correct false positives:', local ? 'save an override with a reason and evidence. It is recorded with your name.' : 'propose an override with a reason and evidence. A second reviewer approves it (maker-checker).'),
+        li('Final report:', 'Re-run final report. The workbook shows both the tool verdict and the final verdict, plus a Reviewer Overrides sheet.'),
+        li('QA sample:', 'a random share of "implemented" rules for a human to re-check. The dashboard shows the measured accuracy.'),
+        li('Evidence pack:', 'one ZIP with the reports, verdicts, explanations, audit trail and SHA-256 checksums for auditors.'))),
+      el('div', { class: 'card' }, el('div', { class: 'hd' }, el('h2', { text: 'Reading the verdicts' })), el('ul', {},
+        li('PIR ISSUE = YES:', 'the rule opens something the RFC did not approve.'),
+        li('NO:', 'source, destination and ports are all inside the cited RFC.'),
+        li('REVIEW:', 'the tool could not verify fully (missing RFC sheet, object without an IP, unknown service).'),
+        li('Confidence:', 'High: every value was read exactly. Medium: something was assumed. Low: something could not be read.'),
+        li('Override keyed to content:', 'if the firewall rule changes, its old override stops applying and the rule is checked again.')),
+        el('h3', { text: 'Keyboard' }),
+        el('div', { class: 'kv' }, el('div', { class: 'k' }, el('kbd', { text: 'Ctrl K' })), el('div', { text: 'Search pages, runs and rules' }),
+          el('div', { class: 'k' }, el('kbd', { text: '/' })), el('div', { text: 'Focus the rule filter' }),
+          el('div', { class: 'k' }, el('kbd', { text: 'j' }), ' ', el('kbd', { text: 'k' })), el('div', { text: 'Next / previous rule' }),
+          el('div', { class: 'k' }, el('kbd', { text: 'Esc' })), el('div', { text: 'Close panel' }))))]);
+}
+
+/* ---------- boot ---------- */
+async function boot() {
+  try { S.me = await api('GET', 'me'); } catch (e) { return renderLogin(); }
+  await refreshPending();
+  route();
+}
+boot();
+})();
+"""
+
+
+SERVER_MARKER = "# === WEB / APP SERVER (only part that uses the network) ==="
+# === WEB / APP SERVER (only part that uses the network) ===
+# Network modules are imported inside these functions only, so the
+# audit engine above never loads them.
+
+WEB_VERSION = "2.0.0"
+ROLES = ("viewer", "analyst", "reviewer", "admin")
+MAX_UPLOAD = 60 * 1024 * 1024
+MAX_JSON = 1024 * 1024
+SESSION_HOURS = 10
+UPLOAD_KINDS = ("algosec", "rfc", "smax")
+_RUN_ID = re.compile(r'^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$')
+
+
+def _now():
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _role_ok(role, need):
+    return ROLES.index(role) >= ROLES.index(need)
+
+
+def _safe_name(name):
+    name = os.path.basename((name or "").replace("\\", "/"))
+    name = re.sub(r'[^A-Za-z0-9._ ()+\-]', "_", name).strip(" .")
+    if not name or name.startswith("~$"):
+        return ""
+    return name[:150]
+
+
+def _write_json(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1, default=str)
+    os.replace(tmp, path)
+
+
+def _read_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+class Store(object):
+    """All persistent state of the web app."""
+
+    def __init__(self, root, cfg_path=None):
+        self.root = os.path.abspath(root)
+        self.cfg_path = cfg_path
+        os.makedirs(os.path.join(self.root, "runs"), exist_ok=True)
+        self.users_path = os.path.join(self.root, "users.json")
+        self.ov_path = os.path.join(self.root, "overrides.json")
+        self.trail_path = os.path.join(self.root, "audit_trail.jsonl")
+        self.lock = threading.RLock()
+        self.running = {}
+
+    # --- config ---
+    def cfg(self):
+        return load_config(self.cfg_path)
+
+    # --- users ---
+    def users(self):
+        return _read_json(self.users_path, {})
+
+    def add_user(self, name, password, role, by="setup"):
+        name = (name or "").strip()
+        if not re.match(r'^[A-Za-z0-9._@\-]{2,64}$', name):
+            raise AuditError("User name: 2-64 letters, digits or . _ @ -")
+        if role not in ROLES:
+            raise AuditError("Role must be one of %s" % ", ".join(ROLES))
+        if len(password or "") < 10:
+            raise AuditError("Password must be at least 10 characters.")
+        with self.lock:
+            us = self.users()
+            salt, h = _hash_pw(password)
+            prev = us.get(name, {})
+            us[name] = {"salt": salt, "hash": h, "role": role,
+                        "created": prev.get("created", _now()),
+                        "updated": _now()}
+            _write_json(self.users_path, us)
+        self.trail(by, "user.save", {"user": name, "role": role})
+
+    def del_user(self, name, by):
+        with self.lock:
+            us = self.users()
+            if name not in us:
+                raise AuditError("No such user")
+            admins = [u for u, r in us.items() if r.get("role") == "admin"]
+            if us[name].get("role") == "admin" and len(admins) <= 1:
+                raise AuditError("Cannot remove the last admin.")
+            del us[name]
+            _write_json(self.users_path, us)
+        self.trail(by, "user.delete", {"user": name})
+
+    def check_password(self, name, password):
+        rec = self.users().get(name)
+        if not rec:
+            _hash_pw(password or "x")  # same time as a real check
+            return None
+        _, h = _hash_pw(password or "", rec["salt"])
+        return rec.get("role") if hmac.compare_digest(h, rec["hash"]) else None
+
+    # --- audit trail ---
+    def trail(self, user, action, details=None, ip=""):
+        rec = {"at": _now(), "user": user, "ip": ip, "action": action,
+               "details": details or {}}
+        with self.lock:
+            with open(self.trail_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, default=str) + "\n")
+
+    def read_trail(self, limit=500):
+        try:
+            with open(self.trail_path, "r", encoding="utf-8") as f:
+                lines = f.readlines()[-limit:]
+        except OSError:
+            return []
+        out = []
+        for ln in reversed(lines):
+            try:
+                out.append(json.loads(ln))
+            except ValueError:
+                pass
+        return out
+
+    # --- overrides ---
+    def overrides(self):
+        return load_overrides(self.ov_path)
+
+    def save_overrides(self, data):
+        save_overrides(data, self.ov_path)
+
+    # --- runs ---
+    def run_dir(self, rid):
+        if not _RUN_ID.match(rid or ""):
+            raise AuditError("bad run id")
+        d = os.path.join(self.root, "runs", rid)
+        if not os.path.isdir(d):
+            raise AuditError("run not found")
+        return d
+
+    def new_run(self, user, label=""):
+        rid = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+        d = os.path.join(self.root, "runs", rid)
+        for k in UPLOAD_KINDS:
+            os.makedirs(os.path.join(d, "in", k), exist_ok=True)
+        meta = {"id": rid, "label": label[:80], "created_by": user,
+                "created_at": _now(), "status": "draft", "log": [],
+                "versions": 0, "summary": None, "report_date": ""}
+        _write_json(os.path.join(d, "meta.json"), meta)
+        self.trail(user, "run.create", {"run": rid})
+        return meta
+
+    def meta(self, rid):
+        return _read_json(os.path.join(self.run_dir(rid), "meta.json"), {})
+
+    def save_meta(self, rid, meta):
+        _write_json(os.path.join(self.run_dir(rid), "meta.json"), meta)
+
+    def list_runs(self):
+        base = os.path.join(self.root, "runs")
+        out = []
+        for rid in sorted(os.listdir(base), reverse=True):
+            if _RUN_ID.match(rid):
+                m = _read_json(os.path.join(base, rid, "meta.json"), None)
+                if m:
+                    m = dict(m)
+                    m.pop("log", None)
+                    m["files"] = self.input_files(rid)
+                    out.append(m)
+        return out
+
+    def input_files(self, rid):
+        d = os.path.join(self.run_dir(rid), "in")
+        res = {}
+        for k in UPLOAD_KINDS:
+            items = []
+            for dp, _, fs in os.walk(os.path.join(d, k)):
+                for f in sorted(fs):
+                    p = os.path.join(dp, f)
+                    items.append({"name": os.path.relpath(p, os.path.join(d, k)).replace("\\", "/"),
+                                  "size": os.path.getsize(p)})
+            res[k] = items
+        return res
+
+    def results(self, rid):
+        return _read_json(os.path.join(self.run_dir(rid), "results.json"), None)
+
+    def qa(self, rid):
+        return _read_json(os.path.join(self.run_dir(rid), "qa.json"), {})
+
+    def save_qa(self, rid, data):
+        _write_json(os.path.join(self.run_dir(rid), "qa.json"), data)
+
+    # --- running an audit ---
+    def start(self, rid, user, report_date=""):
+        with self.lock:
+            if rid in self.running:
+                raise AuditError("This run is already in progress.")
+            meta = self.meta(rid)
+            files = self.input_files(rid)
+            if not files["algosec"]:
+                raise AuditError("Upload at least one AlgoSec report.")
+            meta["status"] = "running"
+            meta["log"] = []
+            meta["started_by"] = user
+            meta["started_at"] = _now()
+            if report_date:
+                meta["report_date"] = report_date
+            self.save_meta(rid, meta)
+            t = threading.Thread(target=self._worker, args=(rid, user), daemon=True)
+            self.running[rid] = t
+            t.start()
+        self.trail(user, "run.start", {"run": rid, "version": meta["versions"] + 1})
+
+    def _worker(self, rid, user):
+        d = self.run_dir(rid)
+        log = []
+
+        def progress(msg):
+            log.append("%s  %s" % (datetime.datetime.now().strftime("%H:%M:%S"), msg))
+            with self.lock:
+                m = self.meta(rid)
+                m["log"] = log[-300:]
+                self.save_meta(rid, m)
+
+        try:
+            cfg = self.cfg()
+            meta = self.meta(rid)
+            ver = meta.get("versions", 0) + 1
+            out = os.path.join(d, "out", "v%d" % ver)
+            os.makedirs(out, exist_ok=True)
+            rdate = meta.get("report_date") or None
+            if rdate and re.match(r'^\d{4}-\d{2}-\d{2}$', rdate):
+                rdate = datetime.datetime.strptime(rdate, "%Y-%m-%d").strftime("%d-%m-%Y")
+            smax = os.path.join(d, "in", "smax")
+            has_rfc = bool(os.listdir(os.path.join(d, "in", "rfc")))
+            ctx, outs = run_audit(
+                [os.path.join(d, "in", "algosec")],
+                os.path.join(d, "in", "rfc") if has_rfc else None,
+                out, cfg, rdate, progress=progress,
+                smax_path=smax if os.listdir(smax) else None,
+                operator=user, record_job=False,
+                overrides_path=self.ov_path if os.path.isfile(self.ov_path) else "",
+            )
+            res = results_to_dict(ctx)
+            for cu in res.get("input_custody", []) + res.get("output_custody", []):
+                cu.pop("path", None)  # do not show server paths to viewers
+            res["rules"] = [dict(r, file=os.path.basename(r.get("file") or "")) for r in res["rules"]]
+            res["outputs"] = [os.path.relpath(p, d).replace("\\", "/") for p in outs]
+            res["version"] = ver
+            _write_json(os.path.join(d, "results.json"), res)
+            with self.lock:
+                m = self.meta(rid)
+                m.update({
+                    "status": "done", "versions": ver, "finished_at": _now(),
+                    "report_date": res["report_date"],
+                    "summary": {
+                        "rules": len(res["rules"]), "status": res["status"],
+                        "counts": res["counts"], "tool_counts": res["tool_counts"],
+                        "confidence": res["confidence_counts"],
+                        "overrides": res["overrides"],
+                    },
+                })
+                m["log"] = log[-300:]
+                self.save_meta(rid, m)
+            self.trail(user, "run.done", {"run": rid, "version": ver, "status": res["status"],
+                                          "counts": res["counts"]})
+        except Exception as e:
+            detail = str(e) if isinstance(e, AuditError) else "Unexpected error: %s" % e
+            log.append(detail)
+            log.error("web run %s failed:\n%s", rid, traceback.format_exc())
+            with self.lock:
+                m = self.meta(rid)
+                m["status"] = "failed"
+                m["error"] = detail
+                m["log"] = log[-300:]
+                self.save_meta(rid, m)
+            self.trail(user, "run.failed", {"run": rid, "error": detail})
+        finally:
+            with self.lock:
+                self.running.pop(rid, None)
+
+
+def qa_sample(results, percent, seed):
+    """Random, repeatable share of NO rules for a human re-check."""
+    pool = [r["uid"] for r in results["rules"] if r["status"] == "NO"]
+    if not pool or percent <= 0:
+        return []
+    n = max(1, int(round(len(pool) * percent / 100.0)))
+    rnd = random.Random(seed)
+    return sorted(rnd.sample(pool, min(n, len(pool))))
+
+
+class Sessions(object):
+    def __init__(self):
+        self.s = {}
+        self.fails = collections.defaultdict(list)
+        self.lock = threading.Lock()
+
+    def create(self, user, role, local=False):
+        tok = secrets.token_urlsafe(32)
+        with self.lock:
+            self.s[tok] = {"user": user, "role": role, "local": local,
+                           "exp": time.time() + SESSION_HOURS * 3600}
+        return tok
+
+    def get(self, tok):
+        with self.lock:
+            rec = self.s.get(tok or "")
+            if rec and rec["exp"] > time.time():
+                return rec
+            self.s.pop(tok or "", None)
+        return None
+
+    def drop(self, tok):
+        with self.lock:
+            self.s.pop(tok or "", None)
+
+    def drop_user(self, user):
+        with self.lock:
+            for k in [k for k, v in self.s.items() if v["user"] == user]:
+                del self.s[k]
+
+    def blocked(self, ip):
+        with self.lock:
+            now = time.time()
+            self.fails[ip] = [t for t in self.fails[ip] if now - t < 300]
+            return len(self.fails[ip]) >= 5
+
+    def fail(self, ip):
+        with self.lock:
+            self.fails[ip].append(time.time())
+
+
+class ApiError(Exception):
+    def __init__(self, code, msg):
+        Exception.__init__(self, msg)
+        self.code, self.msg = code, msg
+
+
+def make_handler(store, sessions, tls=False, app=None):
+    from http import cookies
+    from http.server import BaseHTTPRequestHandler
+    from urllib.parse import parse_qs, urlparse
+
+    class H(BaseHTTPRequestHandler):
+        server_version = "PolicyPulse/" + WEB_VERSION
+        sys_version = ""
+
+        def log_message(self, fmt, *args):
+            log.info("web %s %s", self.client_address[0], fmt % args)
+
+        # --- plumbing ---
+        def _headers(self, code, ctype, length, extra=None):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(length))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; img-src 'self' data:; style-src 'self';"
+                " script-src 'self'; frame-ancestors 'none'; base-uri 'none';"
+                " form-action 'self'",
+            )
+            if tls:
+                self.send_header("Strict-Transport-Security", "max-age=31536000")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+
+        def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
+            if isinstance(body, (dict, list)):
+                body = json.dumps(body, default=str).encode("utf-8")
+            elif isinstance(body, str):
+                body = body.encode("utf-8")
+            self._headers(code, ctype, len(body), extra)
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _cookie_token(self):
+            c = cookies.SimpleCookie()
+            try:
+                c.load(self.headers.get("Cookie", ""))
+            except cookies.CookieError:
+                return None
+            m = c.get("pp_session")
+            return m.value if m else None
+
+        def _session(self):
+            return sessions.get(self._cookie_token())
+
+        def _need(self, role):
+            s = self._session()
+            if not s:
+                raise ApiError(401, "Please sign in.")
+            if not s.get("local") and s["user"] not in store.users():
+                sessions.drop_user(s["user"])
+                raise ApiError(401, "Please sign in.")
+            if not _role_ok(s["role"], role):
+                raise ApiError(403, "Your role (%s) cannot do this; %s needed." % (s["role"], role))
+            return s
+
+        def _body(self, limit=MAX_JSON):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > limit:
+                raise ApiError(413, "Upload too large (max %d MB)." % (limit // (1024 * 1024)))
+            return self.rfile.read(n) if n else b""
+
+        def _json(self):
+            try:
+                d = json.loads(self._body().decode("utf-8") or "{}")
+            except ValueError:
+                raise ApiError(400, "Bad JSON")
+            if not isinstance(d, dict):
+                raise ApiError(400, "Bad JSON")
+            return d
+
+        def _csrf(self):
+            if self.headers.get("X-PP") != "1":
+                raise ApiError(403, "Missing request header.")
+            origin = self.headers.get("Origin")
+            if origin:
+                host = self.headers.get("Host", "")
+                if urlparse(origin).netloc != host:
+                    raise ApiError(403, "Cross-site request refused.")
+
+        def _ip(self):
+            return self.client_address[0]
+
+        # --- dispatch ---
+        def do_HEAD(self):
+            self.do_GET()
+
+        def do_GET(self):
+            self._dispatch("GET")
+
+        def do_POST(self):
+            self._dispatch("POST")
+
+        def do_DELETE(self):
+            self._dispatch("DELETE")
+
+        def _dispatch(self, method):
+            u = urlparse(self.path)
+            path, q = u.path, parse_qs(u.query)
+            try:
+                if app and method == "GET" and path == "/" and q.get("launch"):
+                    tok = q["launch"][0]
+                    if hmac.compare_digest(tok, app["token"]):
+                        st = sessions.create(app["user"], "admin", local=True)
+                        store.trail(app["user"], "app.open", ip=self._ip())
+                        ck = "pp_session=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d" % (
+                            st, SESSION_HOURS * 3600)
+                        return self._send(302, b"", "text/plain", {"Set-Cookie": ck, "Location": "/"})
+                if method == "GET" and path in ("/", "/index.html"):
+                    return self._send(200, WEB_INDEX_HTML, "text/html; charset=utf-8")
+                if method == "GET" and path == "/app.js":
+                    return self._send(200, WEB_APP_JS, "application/javascript; charset=utf-8")
+                if method == "GET" and path == "/app.css":
+                    return self._send(200, WEB_APP_CSS, "text/css; charset=utf-8")
+                if method == "GET" and path == "/favicon.ico":
+                    return self._send(204, b"", "image/x-icon")
+                if not path.startswith("/api/"):
+                    raise ApiError(404, "Not found")
+                if method != "GET":
+                    self._csrf()
+                return self._api(method, path[5:].strip("/").split("/"), q)
+            except ApiError as e:
+                return self._send(e.code, {"error": e.msg})
+            except AuditError as e:
+                return self._send(400, {"error": str(e)})
+            except Exception:
+                log.error("web error:\n%s", traceback.format_exc())
+                return self._send(500, {"error": "Internal error (see fwaudit.log)."})
+
+        def _api(self, method, parts, q):
+            p0 = parts[0] if parts else ""
+            # --- auth ---
+            if p0 == "login" and method == "POST":
+                ip = self._ip()
+                if sessions.blocked(ip):
+                    raise ApiError(429, "Too many failed sign-ins. Wait 5 minutes.")
+                d = self._json()
+                user = (d.get("user") or "").strip()
+                role = store.check_password(user, d.get("password") or "")
+                if not role:
+                    sessions.fail(ip)
+                    store.trail(user, "login.failed", ip=ip)
+                    raise ApiError(401, "Wrong user name or password.")
+                tok = sessions.create(user, role)
+                store.trail(user, "login", ip=ip)
+                ck = "pp_session=%s; Path=/; HttpOnly; SameSite=Strict%s; Max-Age=%d" % (
+                    tok, "; Secure" if tls else "", SESSION_HOURS * 3600)
+                return self._send(200, {"user": user, "role": role}, extra={"Set-Cookie": ck})
+            if p0 == "logout" and method == "POST":
+                s = self._session()
+                sessions.drop(self._cookie_token())
+                if s:
+                    store.trail(s["user"], "logout", ip=self._ip())
+                return self._send(200, {"ok": True},
+                                  extra={"Set-Cookie": "pp_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"})
+            if p0 == "me" and method == "GET":
+                s = self._need("viewer")
+                cfg = store.cfg()
+                return self._send(200, {
+                    "local": bool(s.get("local")),
+                    "user": s["user"], "role": s["role"], "version": VERSION,
+                    "web_version": WEB_VERSION,
+                    "require_approval": (not s.get("local")) and (cfg.get("review") or {}).get("require_approval", True),
+                    "reasons": list(OVERRIDE_REASONS),
+                    "statuses": list(FINAL_STATUSES),
+                })
+            if p0 == "me" and len(parts) > 1 and parts[1] == "password" and method == "POST":
+                s = self._need("viewer")
+                d = self._json()
+                if not store.check_password(s["user"], d.get("old") or ""):
+                    raise ApiError(400, "Current password is wrong.")
+                store.add_user(s["user"], d.get("new") or "", store.users()[s["user"]]["role"], by=s["user"])
+                return self._send(200, {"ok": True})
+            # --- dashboard ---
+            if p0 == "dashboard":
+                self._need("viewer")
+                return self._send(200, self._dashboard())
+            # --- runs ---
+            if p0 == "runs":
+                return self._runs(method, parts[1:], q)
+            # --- overrides ---
+            if p0 == "overrides":
+                return self._overrides(method, parts[1:])
+            if p0 == "trail":
+                self._need("reviewer")
+                return self._send(200, store.read_trail())
+            if p0 == "users":
+                return self._users(method, parts[1:])
+            raise ApiError(404, "Unknown API")
+
+        # --- dashboard ---
+        def _dashboard(self):
+            runs = [r for r in store.list_runs() if r.get("status") == "done"]
+            ovs = store.overrides()["overrides"]
+            reasons = collections.Counter(o.get("reason") for o in ovs if o.get("state") == "approved")
+            pending = sum(1 for o in ovs if o.get("state") == "proposed")
+            qa_ok = qa_bad = 0
+            for r in runs[:60]:
+                for rec in store.qa(r["id"]).values():
+                    if rec.get("verdict") == "correct":
+                        qa_ok += 1
+                    elif rec.get("verdict") == "wrong":
+                        qa_bad += 1
+            trend = []
+            for r in reversed(runs[:30]):
+                s = r.get("summary") or {}
+                trend.append({"id": r["id"], "date": r.get("report_date"),
+                              "counts": s.get("counts", {}), "tool_counts": s.get("tool_counts", {}),
+                              "rules": s.get("rules", 0)})
+            latest = runs[0] if runs else None
+            fp_rate = None
+            if latest:
+                s = latest.get("summary") or {}
+                flagged = s.get("tool_counts", {}).get("YES", 0) + s.get("tool_counts", {}).get("REVIEW", 0)
+                applied = (s.get("overrides") or {}).get("applied", 0)
+                fp_rate = round(100.0 * applied / flagged, 1) if flagged else 0.0
+            by_tab, attention, conf_c = [], [], {}
+            if latest:
+                res = store.results(latest["id"]) or {"rules": []}
+                tabs = collections.OrderedDict()
+                for r in res["rules"]:
+                    c = tabs.setdefault(r["tab"], collections.Counter())
+                    c[r["status"]] += 1
+                    c["_risky"] += 1 if r.get("risky") else 0
+                    c["_total"] += 1
+                by_tab = [{"tab": t, "total": c["_total"], "YES": c["YES"], "REVIEW": c["REVIEW"],
+                           "NO": c["NO"], "NA": c["N/A"], "risky": c["_risky"]} for t, c in tabs.items()]
+                rank = {"YES": 0, "REVIEW": 1}
+                for r in sorted([r for r in res["rules"] if r["status"] in rank],
+                                key=lambda r: (rank[r["status"]], 0 if r.get("risky") else 1))[:8]:
+                    attention.append({"uid": r["uid"], "name": r["name"], "tab": r["tab"], "status": r["status"],
+                                      "detail": r["detail"][:180], "risky_ports": r.get("risky_ports", []),
+                                      "confidence": r.get("confidence", "")})
+                conf_c = res.get("confidence_counts", {})
+            return {"latest": latest, "by_tab": by_tab, "attention": attention, "confidence": conf_c,
+                    "previous": runs[1] if len(runs) > 1 else None,
+                    "trend": trend, "reasons": reasons.most_common(),
+                    "pending": pending, "overrides_total": len(ovs),
+                    "qa": {"correct": qa_ok, "wrong": qa_bad,
+                           "accuracy": round(100.0 * qa_ok / (qa_ok + qa_bad), 1) if (qa_ok + qa_bad) else None},
+                    "fp_rate": fp_rate, "runs": len(runs)}
+
+        # --- runs ---
+        def _runs(self, method, parts, q):
+            if not parts or not parts[0]:
+                if method == "GET":
+                    self._need("viewer")
+                    return self._send(200, store.list_runs())
+                if method == "POST":
+                    s = self._need("analyst")
+                    d = self._json()
+                    return self._send(200, store.new_run(s["user"], d.get("label") or ""))
+                raise ApiError(405, "Method not allowed")
+            rid = parts[0]
+            store.run_dir(rid)
+            sub = parts[1] if len(parts) > 1 else ""
+            if sub == "" and method == "GET":
+                self._need("viewer")
+                m = store.meta(rid)
+                m["files"] = store.input_files(rid)
+                m["running"] = rid in store.running
+                return self._send(200, m)
+            if sub == "" and method == "DELETE":
+                s = self._need("admin")
+                if rid in store.running:
+                    raise ApiError(409, "Run in progress")
+                shutil.rmtree(store.run_dir(rid))
+                store.trail(s["user"], "run.delete", {"run": rid}, self._ip())
+                return self._send(200, {"ok": True})
+            if sub == "upload" and method == "POST":
+                s = self._need("analyst")
+                if store.meta(rid).get("status") == "running":
+                    raise ApiError(409, "Run in progress")
+                kind = (q.get("kind") or [""])[0]
+                if kind not in UPLOAD_KINDS:
+                    raise ApiError(400, "kind must be algosec, rfc or smax")
+                name = _safe_name((q.get("name") or [""])[0])
+                folder = _safe_name((q.get("folder") or [""])[0])
+                if not name:
+                    raise ApiError(400, "Bad file name")
+                low = name.lower()
+                if not (low.endswith((".xlsx", ".xlsm", ".csv")) or "." not in name):
+                    raise ApiError(400, "%s: only .xlsx, .xlsm, .csv (or extensionless RFC files)" % name)
+                data = self._body(MAX_UPLOAD)
+                if low.endswith((".xlsx", ".xlsm")) or "." not in name:
+                    if not zipfile.is_zipfile(io.BytesIO(data)):
+                        raise ApiError(400, "%s is not an Excel .xlsx workbook" % name)
+                dest = os.path.join(store.run_dir(rid), "in", kind)
+                if folder and kind == "rfc" and find_rfc_number(folder):
+                    dest = os.path.join(dest, folder)
+                    os.makedirs(dest, exist_ok=True)
+                with open(os.path.join(dest, name), "wb") as f:
+                    f.write(data)
+                store.trail(s["user"], "run.upload", {"run": rid, "kind": kind, "file": name,
+                                                      "sha256": hashlib.sha256(data).hexdigest()}, self._ip())
+                return self._send(200, {"ok": True, "name": name, "size": len(data)})
+            if sub == "file" and method == "DELETE":
+                s = self._need("analyst")
+                kind = (q.get("kind") or [""])[0]
+                rel = (q.get("name") or [""])[0]
+                if kind not in UPLOAD_KINDS:
+                    raise ApiError(400, "bad kind")
+                base = os.path.realpath(os.path.join(store.run_dir(rid), "in", kind))
+                p = os.path.realpath(os.path.join(base, rel))
+                if not p.startswith(base + os.sep) or not os.path.isfile(p):
+                    raise ApiError(404, "No such file")
+                os.remove(p)
+                store.trail(s["user"], "run.remove_file", {"run": rid, "kind": kind, "file": rel}, self._ip())
+                return self._send(200, {"ok": True})
+            if sub == "start" and method == "POST":
+                s = self._need("analyst")
+                d = self._json()
+                rd = (d.get("report_date") or "").strip()
+                if rd and not re.match(r'^\d{4}-\d{2}-\d{2}$', rd):
+                    raise ApiError(400, "report_date must be YYYY-MM-DD")
+                store.start(rid, s["user"], rd)
+                return self._send(200, {"ok": True})
+            if sub == "results" and method == "GET":
+                self._need("viewer")
+                res = store.results(rid)
+                if res is None:
+                    raise ApiError(404, "No results yet")
+                cfg = store.cfg()
+                pct = float((cfg.get("review") or {}).get("qa_sample_percent", 5))
+                res["qa_sample"] = qa_sample(res, pct, rid)
+                res["qa"] = store.qa(rid)
+                ovs = store.overrides()["overrides"]
+                by_fp = collections.defaultdict(list)
+                for o in ovs:
+                    by_fp[o.get("fingerprint")].append(o)
+                for r in res["rules"]:
+                    r["override_history"] = by_fp.get(r["fingerprint"], [])
+                return self._send(200, res)
+            if sub == "qa" and method == "POST":
+                s = self._need("analyst")
+                d = self._json()
+                uid = str(d.get("uid"))
+                verdict = d.get("verdict")
+                if verdict not in ("correct", "wrong", ""):
+                    raise ApiError(400, "verdict must be correct or wrong")
+                res = store.results(rid) or {"rules": []}
+                if not any(str(r["uid"]) == uid for r in res["rules"]):
+                    raise ApiError(404, "No such rule")
+                with store.lock:
+                    qa = store.qa(rid)
+                    if verdict:
+                        qa[uid] = {"verdict": verdict, "by": s["user"], "at": _now(),
+                                   "comment": (d.get("comment") or "")[:1000]}
+                    else:
+                        qa.pop(uid, None)
+                    store.save_qa(rid, qa)
+                store.trail(s["user"], "qa.mark", {"run": rid, "uid": uid, "verdict": verdict}, self._ip())
+                return self._send(200, {"ok": True})
+            if sub == "download" and method == "GET":
+                self._need("viewer")
+                rel = (q.get("path") or [""])[0]
+                base = os.path.realpath(os.path.join(store.run_dir(rid), "out"))
+                p = os.path.realpath(os.path.join(store.run_dir(rid), rel))
+                if not p.startswith(base + os.sep) or not os.path.isfile(p):
+                    raise ApiError(404, "No such file")
+                with open(p, "rb") as f:
+                    data = f.read()
+                ctype = ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                         if p.endswith(".xlsx") else "application/octet-stream")
+                return self._send(200, data, ctype, {
+                    "Content-Disposition": 'attachment; filename="%s"' % os.path.basename(p)})
+            if sub == "evidence" and method == "GET":
+                s = self._need("viewer")
+                data = self._evidence(rid)
+                store.trail(s["user"], "run.evidence_pack", {"run": rid,
+                                                             "sha256": hashlib.sha256(data).hexdigest()}, self._ip())
+                return self._send(200, data, "application/zip", {
+                    "Content-Disposition": 'attachment; filename="Evidence_%s.zip"' % rid})
+            raise ApiError(404, "Unknown run API")
+
+        def _evidence(self, rid):
+            d = store.run_dir(rid)
+            res = store.results(rid)
+            if res is None:
+                raise ApiError(404, "No results yet")
+            buf = io.BytesIO()
+            manifest = []
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+                def add(arc, data):
+                    z.writestr(arc, data)
+                    manifest.append("%s  %s" % (hashlib.sha256(data).hexdigest(), arc))
+                for rel in res.get("outputs", []):
+                    p = os.path.join(d, rel)
+                    if os.path.isfile(p):
+                        with open(p, "rb") as f:
+                            add("reports/" + os.path.basename(p), f.read())
+                add("results.json", json.dumps(res, indent=1, default=str).encode("utf-8"))
+                add("run_meta.json", json.dumps(store.meta(rid), indent=1, default=str).encode("utf-8"))
+                add("qa_checks.json", json.dumps(store.qa(rid), indent=1).encode("utf-8"))
+                add("overrides_snapshot.json", json.dumps(store.overrides(), indent=1).encode("utf-8"))
+                trail = [t for t in store.read_trail(5000) if (t.get("details") or {}).get("run") == rid]
+                add("audit_trail.json", json.dumps(trail, indent=1).encode("utf-8"))
+                z.writestr("SHA256SUMS.txt", "\n".join(manifest) + "\n")
+            return buf.getvalue()
+
+        # --- overrides ---
+        def _overrides(self, method, parts):
+            if not parts or not parts[0]:
+                if method == "GET":
+                    self._need("viewer")
+                    return self._send(200, store.overrides())
+                if method == "POST":
+                    s = self._need("analyst")
+                    d = self._json()
+                    rid = d.get("run") or ""
+                    res = store.results(rid) or {"rules": []}
+                    rule = next((r for r in res["rules"] if str(r["uid"]) == str(d.get("uid"))), None)
+                    if rule is None:
+                        raise ApiError(404, "Rule not found in that run")
+                    if len((d.get("comment") or "").strip()) < 5:
+                        raise ApiError(400, "Write the evidence / reason in the comment.")
+                    cfg = store.cfg()
+                    need = (cfg.get("review") or {}).get("require_approval", True) and not s.get("local")
+                    rec = override_record(
+                        rule["tab"], rule["name"], rule["change_type"], rule["fingerprint"],
+                        d.get("final_status") or "", d.get("reason") or "",
+                        (d.get("comment") or "")[:2000], s["user"],
+                        "proposed" if need else "approved", d.get("expires") or "")
+                    rec["run"] = rid
+                    rec["tool_status"] = rule.get("tool_status")
+                    if s.get("local"):
+                        rec["mode"] = "offline single-user (no second approver)"
+                    with store.lock:
+                        data = store.overrides()
+                        data["overrides"].append(rec)
+                        store.save_overrides(data)
+                    store.trail(s["user"], "override.propose", {"run": rid, "id": rec["id"], "rule": rule["name"],
+                                                                "tab": rule["tab"], "final": rec["final_status"],
+                                                                "reason": rec["reason"]}, self._ip())
+                    return self._send(200, rec)
+                raise ApiError(405, "Method not allowed")
+            oid, action = parts[0], (parts[1] if len(parts) > 1 else "")
+            if method != "POST" or action not in ("approve", "reject", "revoke"):
+                raise ApiError(404, "Unknown override API")
+            s = self._need("reviewer" if action in ("approve", "reject") else "analyst")
+            d = self._json()
+            with store.lock:
+                data = store.overrides()
+                ov = next((o for o in data["overrides"] if o.get("id") == oid), None)
+                if ov is None:
+                    raise ApiError(404, "No such override")
+                if action in ("approve", "reject"):
+                    if ov.get("state") != "proposed":
+                        raise ApiError(409, "Only proposed overrides can be %sd." % action)
+                    if ov.get("by", "").lower() == s["user"].lower():
+                        raise ApiError(403, "Maker-checker: you cannot %s your own override." % action)
+                if action == "revoke":
+                    if ov.get("state") not in ("approved", "proposed"):
+                        raise ApiError(409, "Nothing to revoke.")
+                    if ov.get("by", "").lower() != s["user"].lower() and not _role_ok(s["role"], "reviewer"):
+                        raise ApiError(403, "Only the proposer or a reviewer can revoke.")
+                now = _now()
+                if action == "approve":
+                    ov["state"], ov["approved_by"], ov["approved_at"] = "approved", s["user"], now
+                else:
+                    ov["state"] = "rejected" if action == "reject" else "revoked"
+                    ov["closed_by"], ov["closed_at"] = s["user"], now
+                ov["closed_note"] = (d.get("note") or "")[:500]
+                store.save_overrides(data)
+            store.trail(s["user"], "override." + action, {"id": oid, "rule": ov.get("rule"),
+                                                          "tab": ov.get("tab"), "run": ov.get("run")}, self._ip())
+            return self._send(200, ov)
+
+        # --- users ---
+        def _users(self, method, parts):
+            s = self._need("admin")
+            if method == "GET":
+                us = store.users()
+                return self._send(200, [{"user": u, "role": r.get("role"), "created": r.get("created"),
+                                         "updated": r.get("updated")} for u, r in sorted(us.items())])
+            if method == "POST":
+                d = self._json()
+                store.add_user(d.get("user"), d.get("password"), d.get("role"), by=s["user"])
+                sessions.drop_user((d.get("user") or "").strip())
+                return self._send(200, {"ok": True})
+            if method == "DELETE" and parts:
+                if parts[0] == s["user"]:
+                    raise ApiError(400, "You cannot delete yourself.")
+                store.del_user(parts[0], s["user"])
+                sessions.drop_user(parts[0])
+                return self._send(200, {"ok": True})
+            raise ApiError(405, "Method not allowed")
+
+    return H
+
+
+def build_server(host, port, data_dir, cfg_path=None, cert=None, key=None, app=None):
+    import ssl
+    from http.server import ThreadingHTTPServer
+    store = Store(data_dir, cfg_path)
+    sessions = Sessions()
+    tls = bool(cert and key)
+    srv = ThreadingHTTPServer((host, port), make_handler(store, sessions, tls, app))
+    srv.daemon_threads = True
+    if tls:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(cert, key)
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    return srv, store
+
+
+def _prompt_admin(store):
+    print("No users yet. Create the first admin account.")
+    if not sys.stdin.isatty():
+        print("Run:  python policypulse.py adduser <name> --role admin")
+        return False
+    name = input("Admin user name: ").strip()
+    pw = getpass.getpass("Password (min 10 chars): ")
+    if pw != getpass.getpass("Repeat password: "):
+        print("Passwords do not match.")
+        return False
+    store.add_user(name, pw, "admin")
+    return True
+
+
+def _open_app_window(url):
+    """Open url as an app window (Edge/Chrome --app) or a normal tab."""
+    cands = []
+    if os.name == "nt":
+        for env in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+            base = os.environ.get(env)
+            if base:
+                cands += [os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"),
+                          os.path.join(base, "Google", "Chrome", "Application", "chrome.exe")]
+    elif sys.platform == "darwin":
+        cands += ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+    for n in ("msedge", "microsoft-edge", "google-chrome", "chrome", "chromium", "chromium-browser"):
+        w = shutil.which(n)
+        if w:
+            cands.append(w)
+    for exe in cands:
+        if exe and os.path.isfile(exe):
+            try:
+                subprocess.Popen([exe, "--app=" + url, "--window-size=1440,900"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True
+            except OSError:
+                continue
+    try:
+        import webbrowser
+        return webbrowser.open(url)
+    except Exception:
+        return False
+
+
+def _serve(srv, banner):
+    print(banner)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("Stopped.")
+    finally:
+        srv.server_close()
+    return 0
+
+
+def web_main(argv=None):
+    p = argparse.ArgumentParser(
+        prog="policypulse.py",
+        description="PolicyPulse. No command = offline app on this PC.")
+    sub = p.add_subparsers(dest="cmd")
+    ap = sub.add_parser("app", help="offline app window on this PC (default)")
+    ap.add_argument("--port", type=int, default=0, help="local port (default: any free port)")
+    ap.add_argument("--data", default=os.path.join(tool_dir(), "policypulse_data"), help="data folder")
+    ap.add_argument("--config", help="config JSON")
+    ap.add_argument("--no-browser", action="store_true", help="only print the address")
+    wp = sub.add_parser("web", help="team server with sign-in (intranet)")
+    wp.add_argument("--host", default="127.0.0.1", help="address to listen on (0.0.0.0 = all)")
+    wp.add_argument("--port", type=int, default=8765)
+    wp.add_argument("--data", default=os.path.join(tool_dir(), "policypulse_data"), help="data folder")
+    wp.add_argument("--config", help="config JSON")
+    wp.add_argument("--cert", help="TLS certificate (PEM) for HTTPS")
+    wp.add_argument("--key", help="TLS private key (PEM)")
+    a = sub.add_parser("adduser", help="add or update a team-server user")
+    a.add_argument("name")
+    a.add_argument("--role", default="analyst", choices=ROLES)
+    a.add_argument("--password-stdin", action="store_true")
+    a.add_argument("--data", default=os.path.join(tool_dir(), "policypulse_data"))
+    u = sub.add_parser("users", help="list team-server users")
+    u.add_argument("--data", default=os.path.join(tool_dir(), "policypulse_data"))
+    args = p.parse_args(argv or ["app"])
+    store = Store(args.data, getattr(args, "config", None))
+    if args.cmd == "adduser":
+        if args.password_stdin:
+            pw = sys.stdin.readline().rstrip("\n")
+        else:
+            pw = getpass.getpass("Password for %s (min 10 chars): " % args.name)
+        try:
+            store.add_user(args.name, pw, args.role)
+        except AuditError as e:
+            print(e)
+            return 2
+        print("Saved user %s (%s)." % (args.name, args.role))
+        return 0
+    if args.cmd == "users":
+        for un, r in sorted(store.users().items()):
+            print("%-24s %s" % (un, r.get("role")))
+        return 0
+    try:
+        cfg = load_config(args.config)
+    except AuditError as e:
+        print("Problem with the config: %s" % e)
+        return 2
+    setup_logging(cfg, console=False)
+    if args.cmd == "app":
+        app = {"token": secrets.token_urlsafe(24),
+               "user": (cfg.get("prepared_by") or default_operator() or "local-user")}
+        srv, _ = build_server("127.0.0.1", args.port, args.data, args.config, app=app)
+        url = "http://127.0.0.1:%d/?launch=%s" % (srv.server_address[1], app["token"])
+        opened = False if args.no_browser else _open_app_window(url)
+        return _serve(srv, "PolicyPulse %s - offline app on this PC only.\n"
+                      "%s\n  %s\nData: %s\nKeep this window open while you work; Ctrl+C or close it to stop."
+                      % (VERSION, "Opened in a browser window. If it did not open, paste this address:"
+                         if opened else "Open this address in Edge or Chrome:", url,
+                         os.path.abspath(args.data)))
+    if not store.users() and not _prompt_admin(store):
+        return 2
+    if args.host not in ("127.0.0.1", "localhost", "::1") and not (args.cert and args.key):
+        print("WARNING: listening on %s without HTTPS. Passwords and reports cross the network"
+              " in clear text. Use --cert and --key on a shared server." % args.host)
+    srv, _ = build_server(args.host, args.port, args.data, args.config, args.cert, args.key)
+    scheme = "https" if args.cert and args.key else "http"
+    return _serve(srv, "PolicyPulse %s team server on %s://%s:%d  - data: %s  - Ctrl+C to stop"
+                  % (VERSION, scheme, args.host, args.port, os.path.abspath(args.data)))
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or argv[0] in ("app", "web", "adduser", "users"):
+        return web_main(argv)
+    return engine_main(argv)
 
 
 if __name__ == "__main__":

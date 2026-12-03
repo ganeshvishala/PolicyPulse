@@ -2,7 +2,7 @@
 
     python tools/make_package.py            -> dist/PolicyPulse-<version>-<commit>.zip
 
-The ZIP holds the three .py files, README, double-click start files for
+The ZIP holds policypulse.py (the whole tool in one file), README, double-click start files for
 Windows and a VERSION.txt with the commit, date and SHA-256 of each file,
 so a tester always knows exactly which build they have.
 """
@@ -15,18 +15,19 @@ import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FILES = ["fwaudit.py", "fwaudit_web.py", "fwaudit_web_ui.py", "README.md"]
+FILES = ["policypulse.py", "README.md"]
 EXTRA_DIRS = ["tests", "docs/screenshots"]
 
 START_FILES = {
-    "1_Desktop_window.bat": "@echo off\r\ncd /d \"%~dp0\"\r\npython fwaudit.py\r\nif errorlevel 1 pause\r\n",
-    "2_Web_version.bat": (
+    "1_PolicyPulse.bat": "@echo off\r\ncd /d \"%~dp0\"\r\npython policypulse.py\r\nif errorlevel 1 pause\r\n",
+    "2_Classic_window.bat": "@echo off\r\ncd /d \"%~dp0\"\r\npython policypulse.py classic\r\nif errorlevel 1 pause\r\n",
+    "3_Selftest.bat": "@echo off\r\ncd /d \"%~dp0\"\r\npython policypulse.py selftest\r\npython tests\\test_web.py\r\npause\r\n",
+    "4_Team_server.bat": (
         "@echo off\r\ncd /d \"%~dp0\"\r\n"
-        "echo Starting PolicyPulse web on http://127.0.0.1:8765  (Ctrl+C to stop)\r\n"
-        "start \"\" http://127.0.0.1:8765\r\npython fwaudit_web.py\r\npause\r\n"
+        "echo Starting the PolicyPulse team server on port 8765  (Ctrl+C to stop)\r\n"
+        "python policypulse.py web\r\npause\r\n"
     ),
-    "3_Selftest.bat": "@echo off\r\ncd /d \"%~dp0\"\r\npython fwaudit.py selftest\r\npython tests\\test_web.py\r\npause\r\n",
-    "start_web.sh": "#!/bin/sh\ncd \"$(dirname \"$0\")\"\nexec python3 fwaudit_web.py \"$@\"\n",
+    "start.sh": "#!/bin/sh\ncd \"$(dirname \"$0\")\"\nexec python3 policypulse.py \"$@\"\n",
 }
 
 
@@ -38,7 +39,7 @@ def _git(*args):
 
 
 def version():
-    with open(os.path.join(ROOT, "fwaudit.py"), encoding="utf-8") as f:
+    with open(os.path.join(ROOT, "policypulse.py"), encoding="utf-8") as f:
         m = re.search(r'^VERSION = "([^"]+)"', f.read(), re.M)
     return m.group(1) if m else "0"
 
@@ -67,7 +68,7 @@ def build(out_dir=None):
         "Built  : %s UTC" % datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M"),
         "Needs  : Python 3.8+ (Windows: python.org installer, tick 'Add to PATH')",
         "",
-        "Start  : 1_Desktop_window.bat | 2_Web_version.bat | 3_Selftest.bat",
+        "Start  : 1_PolicyPulse.bat (offline app) | 2_Classic_window.bat | 3_Selftest.bat | 4_Team_server.bat",
         "",
         "SHA-256 of the files:",
     ]
