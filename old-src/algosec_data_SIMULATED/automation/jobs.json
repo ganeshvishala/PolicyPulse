@@ -1,0 +1,170 @@
+{
+  "version": 1,
+  "jobs": {
+    "sync": {
+      "enabled": false,
+      "schedule": {
+        "kind": "daily",
+        "time": "06:30",
+        "weekday": 0,
+        "hours": 24
+      },
+      "firewalls": [],
+      "options": {},
+      "enabled_at": "",
+      "state": {}
+    },
+    "zero_hit": {
+      "enabled": false,
+      "schedule": {
+        "kind": "daily",
+        "time": "07:00",
+        "weekday": 0,
+        "hours": 24
+      },
+      "firewalls": [],
+      "options": {},
+      "enabled_at": "",
+      "state": {}
+    },
+    "risky": {
+      "enabled": false,
+      "schedule": {
+        "kind": "daily",
+        "time": "07:10",
+        "weekday": 0,
+        "hours": 24
+      },
+      "firewalls": [],
+      "options": {},
+      "enabled_at": "",
+      "state": {}
+    },
+    "optimization": {
+      "enabled": false,
+      "schedule": {
+        "kind": "weekly",
+        "time": "07:30",
+        "weekday": 0,
+        "hours": 24
+      },
+      "firewalls": [],
+      "options": {},
+      "enabled_at": "",
+      "state": {}
+    },
+    "new_opps": {
+      "enabled": false,
+      "schedule": {
+        "kind": "weekly",
+        "time": "08:00",
+        "weekday": 0,
+        "hours": 24
+      },
+      "firewalls": [],
+      "options": {},
+      "enabled_at": "",
+      "state": {}
+    },
+    "dcdr": {
+      "enabled": false,
+      "schedule": {
+        "kind": "weekly",
+        "time": "08:15",
+        "weekday": 0,
+        "hours": 24
+      },
+      "firewalls": [],
+      "options": {},
+      "enabled_at": "",
+      "state": {}
+    },
+    "rfc": {
+      "enabled": false,
+      "schedule": {
+        "kind": "daily",
+        "time": "08:30",
+        "weekday": 0,
+        "hours": 24
+      },
+      "firewalls": [],
+      "options": {
+        "rfc_folder": ""
+      },
+      "enabled_at": "",
+      "state": {}
+    },
+    "changes": {
+      "enabled": false,
+      "schedule": {
+        "kind": "daily",
+        "time": "07:05",
+        "weekday": 0,
+        "hours": 24
+      },
+      "firewalls": [],
+      "options": {},
+      "enabled_at": "",
+      "state": {}
+    },
+    "reminders": {
+      "enabled": true,
+      "schedule": {
+        "kind": "daily",
+        "time": "09:00",
+        "weekday": 0,
+        "hours": 24
+      },
+      "firewalls": [],
+      "options": {
+        "sla_days": 7
+      },
+      "enabled_at": "2026-12-02 08:40:12",
+      "state": {
+        "last_start": "2026-12-02 09:00:27",
+        "last_end": "2026-12-02 09:00:27",
+        "last_status": "Success",
+        "last_summary": "0 item(s) pending review, 0 overdue",
+        "last_report": "C:\\Users\\ga43\\OneDrive - DXC Production\\Documents\\dxc\\firewall automation tool\\FWAUDIT\\algosec_data_SIMULATED\\automation\\reports\\reminders\\SIMULATED_PolicyPulse_reminders_2026-12-02_090027.xlsx",
+        "last_run_id": "reminders-20261202090027",
+        "last_scheduled": "2026-12-02 09:00:27",
+        "fail_count": 0,
+        "last_metrics": {
+          "pending": 0,
+          "overdue": 0,
+          "by_fw": {}
+        }
+      }
+    },
+    "stale": {
+      "enabled": true,
+      "schedule": {
+        "kind": "interval",
+        "time": "07:00",
+        "weekday": 0,
+        "hours": 6
+      },
+      "firewalls": [],
+      "options": {
+        "max_snapshot_hours": 36,
+        "max_optimization_days": 8
+      },
+      "enabled_at": "2026-12-02 08:40:12",
+      "state": {
+        "last_start": "2026-12-03 01:33:18",
+        "last_end": "2026-12-03 01:33:18",
+        "last_status": "Success",
+        "last_summary": "0 stale snapshot(s), 1 alert(s)",
+        "last_report": "C:\\Users\\ga43\\OneDrive - DXC Production\\Documents\\dxc\\firewall automation tool\\FWAUDIT\\algosec_data_SIMULATED\\automation\\reports\\stale\\SIMULATED_PolicyPulse_stale_2026-12-03_013318.xlsx",
+        "last_run_id": "stale-20261203013318",
+        "last_scheduled": "2026-12-03 01:33:18",
+        "fail_count": 0,
+        "last_metrics": {
+          "stale_snapshots": 0,
+          "firewalls": 0,
+          "alerts": 1
+        }
+      }
+    }
+  }
+}
