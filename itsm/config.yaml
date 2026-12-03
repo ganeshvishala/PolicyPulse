@@ -1,0 +1,91 @@
+# PolicyPulse ITSM module - configuration (YAML subset: see policypulse/config.py)
+# Every value marked VERIFY must be checked against your own portal before a
+# live run. URLs and tenant IDs below are PLACEHOLDERS - put the real ones in
+# your local copy only (do not commit them).
+
+output_dir: output
+sheets_dir: ""            # "" = output/sheets ; or your existing "RFC Port Sheets" folder
+audit_csv: ""             # "" = output/audit.csv
+cache_hours: 24
+workers: 4                # parallel ticket fetches per portal (one session each)
+expiring_days: 30
+timezone_offset_minutes: 330   # dates shown in IST (+05:30)
+
+daily:
+  inbox: ""               # folder of .txt/.csv ticket lists, or one list file
+  algosec_dir: ""         # folder with AlgoSec exports; the newest one is used
+  keep_days: 30           # dated output folders and logs older than this are deleted
+  lock_stale_hours: 6
+  log_dir: logs           # relative paths are relative to this itsm folder
+
+http:
+  timeout: 30
+  download_timeout: 120
+  retries: 2              # connection errors / 502 / 503 / 504 only; never 401/403
+  backoff_seconds: 1.5
+  max_download_mb: 50
+  ca_bundle: ""           # e.g. C:/PolicyPulse/bank-ca.pem (or pass --ca-bundle)
+
+normalizer:
+  crq_pad: 12             # CRQ8837 -> CRQ000000008837
+  rfc_pad: 0              # 0 = keep RFC digits as written
+
+smax:
+  base_url: https://smax.example.invalid      # VERIFY: your SMAX service portal URL
+  tenant_id: "000000000"                      # VERIFY: your tenant ID
+  username: ""
+  use_credential_manager: true            # Windows Credential Manager (itsm creds set)
+  credential_target: PolicyPulse/SMAX
+  discover_layout: "FULL_LAYOUT,RequestedByPerson.Name,RequestedByPerson.Email,OwnedByPerson.Name,OwnedByPerson.Email"  # VERIFY
+  logout_path: ""         # VERIFY: empty = drop the session locally only
+  custom_fields: []       # extra *_c fields, e.g. [ExpiryDate_c, RuleType_c]  VERIFY
+  fields:
+    title: DisplayLabel
+    description: Description
+    status: Status
+    scheduled_start: ScheduledStartTime
+    scheduled_end: ScheduledEndTime
+    created: CreateTime                       # VERIFY
+    owner_name: OwnedByPerson.Name            # VERIFY
+    owner_email: OwnedByPerson.Email          # VERIFY
+    requested_by: RequestedByPerson.Name      # VERIFY
+    assignee_group: ""                        # VERIFY
+    expiry_type: ""                           # VERIFY: custom *_c field, if any
+    expiry_date: ""                           # VERIFY: custom *_c field, if any
+
+bmc:
+  base_url: https://bmc.example.invalid       # VERIFY: your BMC Helix REST URL
+  username: ""
+  use_credential_manager: true
+  credential_target: PolicyPulse/BMC
+  change_form: "CHG:Infrastructure Change"
+  id_field: "Infrastructure Change ID"
+  fields:
+    title: Description                        # VERIFY
+    description: Detailed Description         # VERIFY
+    status: Change Request Status             # VERIFY
+    scheduled_start: Scheduled Start Date     # VERIFY
+    scheduled_end: Scheduled End Date         # VERIFY
+    created: Submit Date                      # VERIFY
+    owner_name: ""                            # VERIFY: customer / owner full-name field
+    owner_email: ""                           # VERIFY: your custom owner-email field
+    requested_by: ""                          # VERIFY: requested-by name field
+    assignee_group: ""                        # VERIFY
+    expiry_type: ""                           # VERIFY
+    expiry_date: ""                           # VERIFY
+  worklog_form: "CHG:WorkLog"                 # VERIFY: where change attachments live
+  worklog_id_field: "Infrastructure Change ID"
+  worklog_entry_id_field: "Request ID"
+  attachment_fields: ["z2AF Work Log01", "z2AF Work Log02", "z2AF Work Log03"]
+
+algosec:
+  columns:
+    device: [device, device name, firewall]
+    rule_name: [rule name, rule_name, name, rule]
+    comment: [comment, comments, description]
+    source: [source, sources]
+    destination: [destination, destinations]
+    service: [service, services]
+    action: [action]
+    hits: [hits, hit count, rule hits]
+    last_hit: [last hit, last used, last hit date]

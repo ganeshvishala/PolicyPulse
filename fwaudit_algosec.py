@@ -1150,8 +1150,10 @@ class AlgoSecClient(object):
                               "exactMatch": str(bool(exact)).lower()},
                              body={body_key: query_text})
 
-    def permissive_full(self, tree):
-        """tightenPermissive items with metadata (log coverage) attached."""
+    def permissive_full(self, tree, page_done=None):
+        """tightenPermissive items with metadata (log coverage) attached.
+        page_done(pages_read, total_pages, items_so_far): optional, called after each page (same requests, same
+        order); it may raise to stop between two pages (a request in progress is always completed)."""
         out, page = [], 0
         while page < 2000:
             r = self._request("permissive", {"device": tree}, {"pageNumber": page, "pageSize": 200, "includeAllRuleInfo": "true"})
@@ -1167,6 +1169,8 @@ class AlgoSecClient(object):
             page += 1
             if not got or page >= int((r or {}).get("totalPages") or 1):
                 break
+            if page_done:
+                page_done(page, int((r or {}).get("totalPages") or 1), len(out))
         return out
 
     def reports(self, tree, from_date=None):
@@ -1374,7 +1378,7 @@ def core():
     if _CORE["mod"] is not None:
         return _CORE["mod"]
     here = os.path.dirname(os.path.abspath(__file__))
-    cands = [p for p in glob.glob(os.path.join(here, "fwaudit*.py")) if _is_core_file(p)]
+    cands = [p for p in (glob.glob(os.path.join(here, "policypulse*.py")) + glob.glob(os.path.join(here, "fwaudit*.py"))) if _is_core_file(p)]
     if not cands:
         raise AlgoSecError("fwaudit core (fwaudit*.py with the audit engine) not found next to %s" % __file__)
     cands.sort(key=os.path.getmtime, reverse=True)
@@ -2321,31 +2325,40 @@ def fetch_optimization(client, s, dev, progress=None):
     return out
 
 
-def fetch_tightening_data(client, s, dev, progress=None):
+def fetch_tightening_data(client, s, dev, progress=None, stage=None):
     """Rules + usage for ONE firewall: rule hit counts, last-use dates, and
-    AlgoSec's per-object traffic breakdown (permissive-rules analysis)."""
+    AlgoSec's per-object traffic breakdown (permissive-rules analysis).
+    stage(text): optional, called before each of the five reads (same requests, same order) so the GUI can show
+    the current stage; it may raise to stop between two reads (a request in progress is always completed)."""
     log = progress or client.log
+    stage = stage or (lambda _t: None)
     tree, disp = dev["tree"], dev["display"]
     out = {"device": dev, "fetched_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "rules": [],
            "objects": {}, "hits": None, "unused": None, "unused_meta": {}, "permissive": None, "errors": {},
            "connector": CONNECTOR_VERSION}
+    stage("rules")
     out["rules"] = [norm_rule(r) for r in client.rules(disp)]   # mandatory: no rules, no analysis
+    stage("network objects (%d rules received)" % len(out["rules"]))
     try:
         out["objects"] = client.network_objects(disp)
     except AlgoSecError as e:
         out["errors"]["Network objects"] = str(e)[:300]
+    stage("rule hit counts")
     try:
         out["hits"] = client.hit_counts(tree)
     except AlgoSecError as e:
         out["errors"]["Rule hit counts"] = str(e)[:300]
+    stage("unused-rules analysis")
     try:
         items, meta = _unused_with_meta(client, tree)
         out["unused"] = dict((str(u.get("ruleId")), str(u.get("lastUseDate") or "")) for u in items)
         out["unused_meta"] = meta
     except AlgoSecError as e:
         out["errors"]["Unused rules"] = str(e)[:300]
+    stage("per-object usage (permissive-rules analysis)")
     try:
-        out["permissive"] = client.permissive_full(tree)
+        out["permissive"] = client.permissive_full(tree, page_done=lambda p_, n_, k_: stage(
+            "per-object usage (permissive-rules analysis), page %d of %d" % (p_ + 1, n_)))
     except AlgoSecError as e:
         out["errors"]["Per-object usage (permissive analysis)"] = str(e)[:300]
     log("%s: %d rules; hit counts %s; per-object usage %s" % (

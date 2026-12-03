@@ -8,9 +8,17 @@ PolicyPulse checks every firewall rule change in the AlgoSec *Changes Summary* r
 
 Every verdict comes with a step-by-step explanation and the evidence behind it.
 
-* **One file: `policypulse.py`.** It holds the audit engine, the app, the team server and the command line.
-* **Pure Python 3.8+ standard library.** No pip installs and no internet access.
-* **The audit engine never touches the network.** Only the server part at the bottom of the file opens a port, and the selftest checks this.
+* **`policypulse.py`** holds the audit engine, the full desktop window, the offline app, the team server and the command line.
+* **Add-on modules `fwaudit_*.py`** sit next to it and add the AlgoSec features:
+  * AlgoSec Live sync and Online Run Audit (`fwaudit_algosec.py`, the only module that talks to AlgoSec, read-only);
+  * the Policy Tuner and AlgoSec Optimization (`fwaudit_tightening.py`);
+  * manual review with the FINAL daily report (`fwaudit_review.py`);
+  * Firewall Intelligence, Advanced Analysis, Traffic Flow, IP Decommission, Health Checkup, Automation and tech-support files.
+
+  Keep them in the same folder as `policypulse.py`.
+* **Pure Python 3.8+ standard library.** No pip installs.
+* **The audit engine never touches the network.** Only the server part at the bottom of `policypulse.py` opens a port, and the selftest checks this. The AlgoSec connector reads from your AlgoSec server only when you connect it.
+* **Version 3.1** combines the 3.0 interface with the v2.7 engine, which brings the PIR accuracy work (RFC/CRQ reference detection, verified service catalog, RFC typo repair, Existing IP / Change-to columns) and the AlgoSec pages. `tools/parity_v27.py` checks that the verdicts are identical to v2.7.
 
 | Dashboard | Review: list + detail side by side |
 |---|---|
@@ -20,14 +28,14 @@ Every verdict comes with a step-by-step explanation and the evidence behind it.
 
 ## Download (always the latest tested build)
 
-Every push runs the tests on Windows and Linux (Python 3.8 and 3.12). If they pass, the build goes to the **[latest release page](../../releases/tag/latest)**:
+Every push runs the tests on Windows and Linux (Python 3.8, 3.12 and 3.14). If they pass on the default branch, the build goes to the **[latest release page](../../releases/tag/latest)**:
 
-* **PolicyPulse-&lt;version&gt;-&lt;commit&gt;.zip**: `policypulse.py` plus double-click start files. Needs Python 3.8+.
+* **PolicyPulse-&lt;version&gt;-&lt;commit&gt;.zip**: `policypulse.py`, the add-on modules and double-click start files. Needs Python 3.8+.
   * `1_PolicyPulse.bat`: offline app
-  * `2_Classic_window.bat`: classic Tk window
+  * `2_Desktop_window.bat`: full desktop window (AlgoSec, Policy Tuner and all pages)
   * `3_Selftest.bat`
   * `4_Team_server.bat`
-* **PolicyPulse-windows-exe-&lt;commit&gt;.zip**: `PolicyPulse.exe`. No Python needed. Double-click it for the offline app.
+* **PolicyPulse-windows-exe-&lt;commit&gt;.zip**: `PolicyPulse.exe` plus the add-on modules. No Python needed. Double-click it for the offline app. Keep the `fwaudit_*.py` files next to the .exe.
 
 `VERSION.txt` inside the ZIP shows the commit, the build date and the SHA-256 of every file.
 
@@ -61,7 +69,7 @@ These commands, in order:
 1. **Offline app** (the default). Opens PolicyPulse in an Edge or Chrome app window. It runs on 127.0.0.1 only, with no login. Data is kept in `policypulse_data/` next to the file.
 2. **Built-in check.** It must print `SELFTEST PASSED`.
 3. **Command-line audit**, for schedulers. Add `--json FILE` for every verdict with its evidence, and `--fail-on-issues` for exit code 3 when there's a final PIR ISSUE = YES.
-4. **Classic desktop window** (Tkinter).
+4. **Full desktop window** (Tkinter): AlgoSec Live, Policy Tuner, Online Run Audit, Run Audit, Audit Results with manual review, Firewall Intelligence, Health Checkup and every other page. `gui` works as an alias.
 5. **Team server on the intranet** (HTTPS). On the first start it asks you to create an admin account.
 6. **Add a team user.** Roles: viewer < analyst < reviewer < admin.
 
@@ -141,6 +149,30 @@ Possible next steps for the team server: scheduled daily runs from a share, emai
 * **QA sample**: a random share (5% by default) of the "implemented" rules for a human to re-check. The dashboard shows the measured accuracy.
 * **Evidence pack**: one ZIP with the reports, verdicts, explanations, run log, QA checks, overrides, audit trail and SHA-256 checksums.
 
+## ITSM module (BMC Helix / SMAX tickets)
+
+The `itsm/` folder holds a separate, standard-library-only tool that
+matches AlgoSec rules to their BMC (CRQ) and SMAX (RFC) tickets, downloads
+the ticket Excel sheets, works out whether each approval is permanent or
+temporary, and reports expired and soon-expiring temporary rules, rules
+without a ticket, and tickets without a rule. It also contains
+`smax_fetch.py`, a drop-in replacement for the old SMAX downloader used by
+the desktop window's "Fetch missing RFCs" button, a field-discovery helper,
+Windows Credential Manager support and an unattended daily run for Task
+Scheduler (`itsm\run_daily.bat`, see [docs/SCHEDULER.md](docs/SCHEDULER.md)).
+From the repository root:
+
+```bash
+python -m itsm --help
+```
+
+```bash
+python -m itsm daily --dry-run
+```
+
+See [itsm/README.md](itsm/README.md) for configuration (every `VERIFY`
+field), security rules and tests.
+
 ## Tests
 
 ```bash
@@ -151,9 +183,25 @@ python policypulse.py selftest
 python tests/test_web.py
 ```
 
+```bash
+python policypulse.py qa
+```
+
+```bash
+python fwaudit_tightening.py selftest
+```
+
+```bash
+python tools/parity_v27.py
+```
+
 The selftest covers the engine, the RFC reader cases, overrides, confidence and the no-network rule. `tests/test_web.py` is an end-to-end check of the server API, covering:
 * roles, upload, run and re-run;
 * maker-checker and QA;
 * the evidence pack;
 * CSRF, path traversal and sign-in lockout;
 * offline app mode (the launch link, single-user overrides).
+
+`qa` runs 142 synthetic audit cases. These are regression cases written by the developers, not a measured accuracy.
+Every add-on module has its own `selftest`: algosec, mock, tightening, intel, analysis, ops, auto, health, review, decom and diag. CI runs all of them.
+`tools/parity_v27.py` compares Run Audit verdicts, workbooks and QA results with the v2.7 engine (it needs the git history).

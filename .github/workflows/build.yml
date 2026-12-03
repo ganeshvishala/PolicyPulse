@@ -23,7 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, windows-latest]
-        python: ["3.8", "3.12"]
+        python: ["3.8", "3.12", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,8 +31,32 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Engine selftest
         run: python policypulse.py selftest
+      - name: Audit QA cases (synthetic)
+        run: python policypulse.py qa
       - name: Web end-to-end test
         run: python tests/test_web.py
+      - name: Add-on module selftests (AlgoSec, Policy Tuner, review, health ...)
+        shell: bash
+        run: |
+          set -e
+          for m in algosec mock tightening intel analysis ops auto health review decom diag; do
+            echo "== fwaudit_$m"
+            python fwaudit_$m.py selftest > selftest_out.txt || { cat selftest_out.txt; exit 1; }
+            tail -n 1 selftest_out.txt
+          done
+      - name: ITSM module tests (normalizer, expiry, connectors over mocked HTTP, report)
+        working-directory: itsm
+        run: python -m unittest discover -s tests -v
+      - name: ITSM run_daily.bat (SIMULATED, Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & itsm\run_daily.bat --mock --algosec itsm\samples\algosec_export_SIMULATED.csv
+          $rc = $LASTEXITCODE
+          Get-Content itsm\logs\daily_*.log
+          if ($rc -ne 3) { Write-Error "expected exit code 3 (sample has a 10-digit RFC), got $rc"; exit 1 }
+          if (-not (Get-ChildItem itsm\output_SIMULATED\*\PolicyPulse_Daily_*.xlsx)) { Write-Error "no workbook"; exit 1 }
+          exit 0
 
   package:
     name: Build ZIP package
@@ -70,7 +94,12 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip pyinstaller==6.11.1
-          pyinstaller --onefile --name PolicyPulse policypulse.py
+          # the add-on modules (fwaudit_*.py) ship next to the .exe and are loaded from there; the standard-library
+          # modules only they use must be bundled explicitly
+          pyinstaller --onefile --name PolicyPulse `
+            --hidden-import fnmatch --hidden-import functools --hidden-import platform --hidden-import tracemalloc `
+            --hidden-import socket --hidden-import ssl --hidden-import http.client `
+            --hidden-import urllib.request --hidden-import urllib.error policypulse.py
       - name: Smoke-test the .exe
         shell: pwsh
         run: |
@@ -83,7 +112,8 @@ jobs:
         run: |
           $sha = "${{ github.sha }}".Substring(0,7)
           Copy-Item README.md dist\
-          Compress-Archive -Path dist\PolicyPulse.exe, dist\README.md -DestinationPath "PolicyPulse-windows-exe-$sha.zip"
+          Copy-Item fwaudit_*.py dist\
+          Compress-Archive -Path dist\PolicyPulse.exe, dist\README.md, dist\fwaudit_*.py -DestinationPath "PolicyPulse-windows-exe-$sha.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: PolicyPulse-windows-exe
@@ -93,7 +123,9 @@ jobs:
   publish:
     name: Publish "latest" download
     needs: [package, windows-exe]
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    # Only the default branch publishes the public "latest" download; pushes to work branches
+    # still run the tests and keep their builds as run artifacts.
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/download-artifact@v4
@@ -112,7 +144,7 @@ jobs:
             --prerelease \
             --target "$GITHUB_SHA" \
             --title "Latest tested build ($GITHUB_REF_NAME @ $sha)" \
-            --notes "Built automatically after the tests passed on Windows and Linux (Python 3.8 and 3.12).
+            --notes "Built automatically after the tests passed on Windows and Linux (Python 3.8, 3.12 and 3.14).
 
           * **PolicyPulse-<version>-$sha.zip** - policypulse.py (the whole tool in one file) + double-click start files (needs Python 3.8+).
           * **PolicyPulse-windows-exe-$sha.zip** - PolicyPulse.exe: double-click for the offline app; no Python needed.

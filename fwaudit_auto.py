@@ -52,7 +52,7 @@ def core():
     if _CORE["mod"] is not None:
         return _CORE["mod"]
     here = os.path.dirname(os.path.abspath(__file__))
-    for p in sorted(glob.glob(os.path.join(here, "fwaudit*.py")), key=os.path.getmtime, reverse=True):
+    for p in sorted((glob.glob(os.path.join(here, "policypulse*.py")) + glob.glob(os.path.join(here, "fwaudit*.py"))), key=os.path.getmtime, reverse=True):
         try:
             with open(p, "r", encoding="utf-8", errors="ignore") as f:
                 txt = f.read()
