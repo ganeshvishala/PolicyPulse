@@ -9,6 +9,14 @@ audit_csv: ""             # "" = output/audit.csv
 cache_hours: 24
 workers: 4                # parallel ticket fetches per portal (one session each)
 expiring_days: 30
+timezone_offset_minutes: 330   # dates shown in IST (+05:30)
+
+daily:
+  inbox: ""               # folder of .txt/.csv ticket lists, or one list file
+  algosec_dir: ""         # folder with AlgoSec exports; the newest one is used
+  keep_days: 30           # dated output folders and logs older than this are deleted
+  lock_stale_hours: 6
+  log_dir: logs           # relative paths are relative to this itsm folder
 
 http:
   timeout: 30
@@ -26,8 +34,9 @@ smax:
   base_url: https://smax.example.invalid      # VERIFY: your SMAX service portal URL
   tenant_id: "000000000"                      # VERIFY: your tenant ID
   username: ""
-  use_keyring: true       # used only if the keyring package exists; else prompt
-  keyring_service: PolicyPulse-SMAX
+  use_credential_manager: true            # Windows Credential Manager (itsm creds set)
+  credential_target: PolicyPulse/SMAX
+  discover_layout: "FULL_LAYOUT,RequestedByPerson.Name,RequestedByPerson.Email,OwnedByPerson.Name,OwnedByPerson.Email"  # VERIFY
   logout_path: ""         # VERIFY: empty = drop the session locally only
   custom_fields: []       # extra *_c fields, e.g. [ExpiryDate_c, RuleType_c]  VERIFY
   fields:
@@ -47,8 +56,8 @@ smax:
 bmc:
   base_url: https://bmc.example.invalid       # VERIFY: your BMC Helix REST URL
   username: ""
-  use_keyring: true
-  keyring_service: PolicyPulse-BMC
+  use_credential_manager: true
+  credential_target: PolicyPulse/BMC
   change_form: "CHG:Infrastructure Change"
   id_field: "Infrastructure Change ID"
   fields:

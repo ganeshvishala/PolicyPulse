@@ -23,6 +23,14 @@ DEFAULTS = {
     "cache_hours": 24,
     "workers": 4,              # parallel ticket fetches per portal (bounded)
     "expiring_days": 30,
+    "timezone_offset_minutes": 330,   # dates shown in IST (+05:30)
+    "daily": {
+        "inbox": "",            # folder of .txt/.csv ticket lists, or one list file
+        "algosec_dir": "",      # folder holding AlgoSec exports (newest is used)
+        "keep_days": 30,        # dated output folders and logs kept this long
+        "lock_stale_hours": 6,  # a lock older than this is treated as left over
+        "log_dir": "logs",      # run_daily.bat writes daily_<date>.log here
+    },
     "http": {
         "timeout": 30,
         "download_timeout": 120,
@@ -39,8 +47,11 @@ DEFAULTS = {
         "base_url": "https://smax.example.invalid",   # VERIFY: placeholder
         "tenant_id": "000000000",                     # VERIFY: placeholder
         "username": "",
-        "use_keyring": True,
-        "keyring_service": "PolicyPulse-SMAX",
+        "use_credential_manager": True,
+        "credential_target": "PolicyPulse/SMAX",
+        # discover: SMAX layout that returns every field of one record  # VERIFY
+        "discover_layout": "FULL_LAYOUT,RequestedByPerson.Name,RequestedByPerson.Email,"
+                           "OwnedByPerson.Name,OwnedByPerson.Email",
         # VERIFY: your old smax_fetch.py had no logout. Leave empty to just
         # drop the session locally, or set the path your SMAX uses.
         "logout_path": "",
@@ -69,8 +80,8 @@ DEFAULTS = {
     "bmc": {
         "base_url": "https://bmc.example.invalid",    # VERIFY: placeholder
         "username": "",
-        "use_keyring": True,
-        "keyring_service": "PolicyPulse-BMC",
+        "use_credential_manager": True,
+        "credential_target": "PolicyPulse/BMC",
         "change_form": "CHG:Infrastructure Change",
         "id_field": "Infrastructure Change ID",
         "fields": {             # TicketDetails field -> BMC field (all VERIFY)

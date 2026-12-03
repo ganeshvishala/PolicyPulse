@@ -25,3 +25,5 @@ selftest_out.txt
 # ITSM module: local config with real portal URLs, simulated runs
 /itsm/my_config.yaml
 output_SIMULATED/
+/itsm/discovered_fields_*.txt
+/itsm/logs/

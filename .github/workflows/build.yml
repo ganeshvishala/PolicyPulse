@@ -47,6 +47,16 @@ jobs:
       - name: ITSM module tests (normalizer, expiry, connectors over mocked HTTP, report)
         working-directory: itsm
         run: python -m unittest discover -s tests -v
+      - name: ITSM run_daily.bat (SIMULATED, Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & itsm\run_daily.bat --mock --algosec itsm\samples\algosec_export_SIMULATED.csv
+          $rc = $LASTEXITCODE
+          Get-Content itsm\logs\daily_*.log
+          if ($rc -ne 3) { Write-Error "expected exit code 3 (sample has a 10-digit RFC), got $rc"; exit 1 }
+          if (-not (Get-ChildItem itsm\output_SIMULATED\*\PolicyPulse_Daily_*.xlsx)) { Write-Error "no workbook"; exit 1 }
+          exit 0
 
   package:
     name: Build ZIP package

@@ -33,6 +33,28 @@ def mask_email(email):
     return (local[:1] or "*") + "***@" + dom
 
 
+_IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?(?![\d.])")
+_IPV6 = re.compile(r"(?<![0-9A-Fa-f:])(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}"
+                   r"|(?:[0-9A-Fa-f]{1,4}:){0,6}[0-9A-Fa-f]{0,4}::(?:[0-9A-Fa-f]{1,4}:){0,6}[0-9A-Fa-f]{0,4})"
+                   r"(?![0-9A-Fa-f:])")
+_PHONE = re.compile(r"(?<![\w+])(?:\+\d{1,3}[\s-]?)?(?:\(?0?\d{2,5}\)?[\s-]?)?[6-9]\d{4}[\s-]?\d{5}(?!\d)"
+                    r"|(?<![\w+])\+\d{1,3}[\s-]?\d[\d\s-]{6,}\d(?!\d)")
+
+
+def mask_sample(value, limit=60):
+    """A field value made safe to show during discovery: e-mails, phone
+    numbers, IP addresses and secrets masked; one line; truncated."""
+    if value is None:
+        return ""
+    s = str(value)
+    s = mask_pii(s)
+    s = _IPV4.sub("<ip>", s)
+    s = _IPV6.sub("<ip>", s)
+    s = _PHONE.sub("<phone>", s)
+    s = " ".join(s.split())
+    return s if len(s) <= limit else s[:limit - 3] + "..."
+
+
 def mask_pii(text):
     """Mask e-mail addresses and anything that looks like a secret."""
     s = _EMAIL.sub(lambda m: m.group(1) + "***@" + m.group(2), str(text))

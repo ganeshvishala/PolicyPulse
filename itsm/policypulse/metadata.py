@@ -7,6 +7,7 @@ import re
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Dict, List, Optional
 
+from . import expiry as _X
 from .expiry import epoch_ms_local
 from .xlsxio import write_workbook
 
@@ -40,8 +41,8 @@ _DT_FIELDS = ("created", "scheduled_start", "scheduled_end")
 
 def to_datetime(v) -> Optional[_dt.datetime]:
     """SMAX epoch ms, BMC ISO-8601 ('2026-12-03T10:00:00.000+0000'), or
-    a datetime. Returned naive in this computer's local time (IST on the
-    bank laptop). Unknown formats -> None."""
+    a datetime. Returned naive in the display time zone (IST by default;
+    config timezone_offset_minutes). Unknown formats -> None."""
     if v is None or v == "":
         return None
     if isinstance(v, _dt.datetime):
@@ -58,7 +59,7 @@ def to_datetime(v) -> Optional[_dt.datetime]:
         if tz:
             off = _dt.timedelta(0) if tz == "Z" else \
                 (1 if tz[0] == "+" else -1) * _dt.timedelta(hours=int(tz[1:3]), minutes=int(tz[-2:]))
-            d = d.replace(tzinfo=_dt.timezone(off)).astimezone().replace(tzinfo=None)
+            d = d - off + _X.TZ_OFFSET               # -> UTC -> display time zone
         return d
     return None
 

@@ -55,10 +55,25 @@ def find_dates(text) -> List[_dt.date]:
     return [d for _, d in sorted(found)]
 
 
+# All portal timestamps are shown in one fixed time zone, IST (+05:30) by
+# default, whatever the computer's own clock setting (config:
+# timezone_offset_minutes). set_timezone_offset() is called at start-up.
+TZ_OFFSET = _dt.timedelta(minutes=330)
+
+
+def set_timezone_offset(minutes):
+    global TZ_OFFSET
+    TZ_OFFSET = _dt.timedelta(minutes=int(minutes))
+
+
 def epoch_ms_local(ms):
-    """SMAX epoch milliseconds -> naive datetime in this computer's local
-    time (IST on the bank laptop), so 31-12 00:00 IST stays 31-12."""
-    return _dt.datetime.fromtimestamp(ms / 1000.0)
+    """SMAX epoch milliseconds -> naive datetime in the display time zone
+    (IST by default), so 31-12 00:00 IST stays 31-12."""
+    return _dt.datetime(1970, 1, 1) + _dt.timedelta(milliseconds=ms) + TZ_OFFSET
+
+
+def now_local():
+    return _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None) + TZ_OFFSET
 
 
 def to_date(v) -> Optional[_dt.date]:

@@ -104,7 +104,10 @@ class SmaxConnector(TicketConnector):
         for v in (self.cfg.get("fields") or {}).values():
             if v and v not in layout:
                 layout.append(v)
-        ent = self._entity(number, ",".join(layout))
+        return self._flatten(self._entity(number, ",".join(layout)))
+
+    @staticmethod
+    def _flatten(ent):
         if not ent:
             return None
         rec = dict(ent.get("properties") or {})
@@ -116,7 +119,25 @@ class SmaxConnector(TicketConnector):
                     rec.setdefault("%s.%s" % (k, k2), v2)
         return rec
 
+    def discover_record(self, number):
+        """One record with every field (discover). Falls back to plain
+        FULL_LAYOUT if the configured layout is refused (HTTP 400)."""
+        layout = self.cfg.get("discover_layout") or "FULL_LAYOUT"
+        try:
+            return self._flatten(self._entity(number, layout))
+        except HttpError as e:
+            if e.status == 400 and layout != "FULL_LAYOUT":
+                return self._flatten(self._entity(number, "FULL_LAYOUT"))
+            raise
+
+    def all_attachments(self, number):
+        """Every attachment of the change (any type), for discover."""
+        return self._attachment_items(number, excel_only=False)
+
     def list_attachments(self, number):
+        return self._attachment_items(number, excel_only=True)
+
+    def _attachment_items(self, number, excel_only):
         ent = self._entity(number, "ChangeAttachments")
         if not ent:
             return []
@@ -141,8 +162,9 @@ class SmaxConnector(TicketConnector):
             ext = str(props.get("file_extension") or "").lstrip(".").lower()
             if not ext:
                 ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
-            if ext in ("xlsx", "xlsm", "xls"):
-                out.append({"id": str(props["id"]), "file_name": fname, "ext": ext})
+            if not excel_only or ext in ("xlsx", "xlsm", "xls"):
+                out.append({"id": str(props["id"]), "file_name": fname, "ext": ext,
+                            "size": props.get("size") or props.get("file_size") or ""})
         return out
 
     def _download_request(self, att, fileobj):

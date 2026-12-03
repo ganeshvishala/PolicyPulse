@@ -157,14 +157,17 @@ the ticket Excel sheets, works out whether each approval is permanent or
 temporary, and reports expired and soon-expiring temporary rules, rules
 without a ticket, and tickets without a rule. It also contains
 `smax_fetch.py`, a drop-in replacement for the old SMAX downloader used by
-the desktop window's "Fetch missing RFCs" button. Run it from that folder:
+the desktop window's "Fetch missing RFCs" button, a field-discovery helper,
+Windows Credential Manager support and an unattended daily run for Task
+Scheduler (`itsm\run_daily.bat`, see [docs/SCHEDULER.md](docs/SCHEDULER.md)).
+From the repository root:
 
 ```bash
-cd itsm
+python -m itsm --help
 ```
 
 ```bash
-python -m policypulse.report --algosec export.xlsx --tickets list.txt --fetch-missing --days 30
+python -m itsm daily --dry-run
 ```
 
 See [itsm/README.md](itsm/README.md) for configuration (every `VERIFY`

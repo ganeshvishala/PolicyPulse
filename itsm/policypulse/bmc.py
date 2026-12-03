@@ -97,6 +97,25 @@ class BmcConnector(TicketConnector):
             return None
         return dict(entries[0].get("values") or {})
 
+    def discover_record(self, number):
+        """The change entry with every field (no field filter), for discover."""
+        ticket = self.canonical(number)
+        entries = self._query(self.cfg["change_form"], self.cfg["id_field"], ticket, [])
+        return dict(entries[0].get("values") or {}) if entries else None
+
+    def worklog_entries(self, number):
+        """Every work-info entry of the change with its attachment fields
+        (any field whose value looks like an attachment), for discover."""
+        ticket = self.canonical(number)
+        out = []
+        for e in self._query(self.cfg["worklog_form"], self.cfg["worklog_id_field"], ticket, []):
+            vals = e.get("values") or {}
+            atts = [(k, str(v.get("name")), v.get("sizeBytes", "")) for k, v in sorted(vals.items())
+                    if isinstance(v, dict) and v.get("name")]
+            out.append({"entry_id": vals.get(self.cfg["worklog_entry_id_field"], ""),
+                        "fields": sorted(vals), "attachments": atts})
+        return out
+
     def list_attachments(self, number):
         ticket = self.canonical(number)
         form = self.cfg["worklog_form"]

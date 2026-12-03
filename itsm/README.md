@@ -8,7 +8,100 @@ or expire soon.
 - **Standard library only** (Python 3.8+): no pip on the bank laptop.
 - **Read-only**: nothing changes a ticket or a firewall. Draft e-mails are
   written to files and never sent.
-- Run every command from this `itsm` folder.
+- `python -m itsm ...` runs from the repository root; the older
+  `python -m policypulse.report` / `policypulse.fetch` commands below run from
+  inside this `itsm` folder. Relative paths in the config are relative to
+  the `itsm` folder either way.
+
+## Setup order (once, then daily)
+
+Run these from the **repository root** (the folder that contains `itsm`).
+On the bank laptop/server do steps 3-6 **as the service account** that will
+run the scheduled task (see [docs/SCHEDULER.md](../docs/SCHEDULER.md)).
+
+1. **Discover the fields** of one real ticket per portal:
+
+```bash
+python -m itsm discover --portal smax --ticket RFC253454567
+```
+
+```bash
+python -m itsm discover --portal bmc --ticket CRQ000000008837
+```
+
+   Prints `field_name | sample_value | suggested_mapping` (e-mails, phone
+   numbers and IPs masked), lists the ticket's attachments / work-info
+   entries, saves `itsm/discovered_fields_<portal>.txt` (git-ignored) and
+   prints config lines to paste. It never edits your config.
+2. **Fill `itsm/my_config.yaml`**: copy `itsm/config.yaml`, set the real base
+   URLs, SMAX tenant, CA bundle and usernames, and paste the suggested
+   `fields:` lines after checking each one.
+3. **Store the passwords** in Windows Credential Manager
+   (targets `PolicyPulse/SMAX`, `PolicyPulse/BMC`):
+
+```bash
+python -m itsm creds set --portal smax
+```
+
+```bash
+python -m itsm creds set --portal bmc
+```
+
+4. **Test the logins** (login + logout only, nothing else is read):
+
+```bash
+python -m itsm creds test --portal smax
+```
+
+```bash
+python -m itsm creds test --portal bmc
+```
+
+5. **Dry run** - no portal calls, nothing deleted; checks the ticket input,
+   config and cache and writes the workbook from cached data:
+
+```bash
+python -m itsm daily --dry-run
+```
+
+6. **Schedule** `itsm\run_daily.bat` with Windows Task Scheduler:
+   step by step in [docs/SCHEDULER.md](../docs/SCHEDULER.md).
+
+Every command also has `--mock` to try it with SIMULATED portals and no
+network, and `--help`. `python -m itsm creds delete --portal smax|bmc`
+removes a stored password.
+
+## Daily run
+
+```bash
+python -m itsm daily [--date YYYY-MM-DD] [--tickets list.txt] [--algosec export.xlsx] [--dry-run]
+```
+
+- **Ticket input**, first available: `--tickets FILE`, `--algosec FILE`,
+  config `daily.inbox` (a folder of `.txt`/`.csv` lists, or one list file),
+  the newest export in config `daily.algosec_dir`. (Explicit command-line
+  files win over the config.)
+- For each ticket (CRQ->BMC, RFC->SMAX; parallel, one session per portal):
+  downloads a missing Excel sheet and the details, using the 24h cache.
+- Writes `itsm/output/<YYYY-MM-DD>/PolicyPulse_Daily_<YYYY-MM-DD>.xlsx`:
+  Daily_Summary, Expired_Temporary, Expiring_30d, Unknown_Expiry, Failed,
+  Run_Info (LIVE/SIMULATED, start/end time, counts, config used - no
+  secrets). Dates are dd-mm-yyyy in IST (config `timezone_offset_minutes`).
+- **Exit codes**: 0 ok, 3 finished with warnings (a ticket failed, was not
+  found or has an invalid number, or no tickets), 2 authentication failure,
+  1 fatal (bad config or input, another run still active).
+- Never asks for a password when there is no terminal (scheduled task): it
+  uses Credential Manager or stops with exit code 2.
+- A lock file (`output/daily.lock`) prevents overlapping runs; dated output
+  folders and `logs/daily_*.log` older than `daily.keep_days` (30) are deleted.
+- `itsm/run_daily.bat` runs it from the repository root, appends everything
+  to `itsm/logs/daily_<date>.log` and passes the exit code on.
+
+**Passwords**: lookup order is Windows Credential Manager -> `--stdin-pw`
+-> prompt. A Credential Manager entry for a different user than the one
+configured is ignored. The password is never printed, logged or written to
+a file. On non-Windows systems Credential Manager is reported as not
+available and the prompt is used.
 
 ## Commands
 
@@ -135,7 +228,7 @@ portal before a live run**, especially:
 
 - TLS verification is always on; use `--ca-bundle` with the bank's CA file.
   `--insecure` exists only as a fallback and prints a large warning.
-- Passwords are never stored: keyring if installed, otherwise a prompt (or
+- Passwords are never written to files: Windows Credential Manager (`python -m itsm creds set`), otherwise a prompt (or
   `--stdin-pw` for GUI integration). Session tokens are never written anywhere.
 - No retry on 401/403 (no account lockout); only connection errors and
   502/503/504 are retried, a few times. Redirects to another host are refused.
@@ -153,6 +246,11 @@ portal before a live run**, especially:
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+(from inside `itsm`). Also covered: discovery mapping suggestions and
+masking, Credential Manager (ctypes mocked; a real round trip on Windows
+CI) and the lookup order, the daily workbook contents, lock file,
+retention, dry run and exit codes.
 
 Covers the normalizer cases (padding, suffixes, merged names, the 10-digit
 RFC), expiry (field / sheet / text / conflicts / dates), both connectors over
